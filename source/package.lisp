@@ -12,6 +12,11 @@ Windows.")
    #:sandbox-execution-error
    #:sandbox-execution-error-command
    #:sandbox-execution-error-result
+   #:sandbox-process-cleanup-error
+   #:sandbox-process-cleanup-error-process
+   #:sandbox-process-cleanup-error-alive-p
+   #:sandbox-process-cleanup-error-termination-timeout
+   #:sandbox-process-cleanup-error-cleanup-thread
    #:filesystem-rule
    #:make-filesystem-rule
    #:filesystem-rule-kind

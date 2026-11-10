@@ -32,3 +32,24 @@
            :reader        sandbox-execution-error-result
            :documentation "Final capture metadata when execution had begun."))
   (:documentation "A sandboxed process could not be launched or supervised."))
+
+(define-condition sandbox-process-cleanup-error (sandbox-execution-error)
+  ((process
+    :initarg :process
+    :reader sandbox-process-cleanup-error-process
+    :documentation "The native process whose cleanup remains owned by the sandbox.")
+   (alive-p
+    :initarg :alive-p
+    :reader sandbox-process-cleanup-error-alive-p
+    :type boolean
+    :documentation "Whether the process was still alive when cleanup expired.")
+   (termination-timeout
+    :initarg :termination-timeout
+    :reader sandbox-process-cleanup-error-termination-timeout
+    :type real
+    :documentation "The overall native termination and reaping deadline.")
+   (cleanup-thread
+    :initarg :cleanup-thread
+    :reader sandbox-process-cleanup-error-cleanup-thread
+    :documentation "The thread retaining cleanup ownership after the deadline."))
+  (:documentation "Native process termination or reaping exceeded its deadline."))

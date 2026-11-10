@@ -118,18 +118,47 @@ scope. Polling status observes native exit without depending on that wakeup."
   (loop while (uiop:process-alive-p process) do (sleep 0.01))
   (uiop:wait-process process))
 
-(defun execute--terminate-process (plan process)
-  "Urgently terminate and reap PLAN's native process scope."
-  ; mallet:suppress no-ignore-errors -- the process may already be gone, and cleanup must go on
-  (when (ignore-errors (uiop:process-alive-p process))
-    (ecase (sandbox-plan-termination-scope plan)
-      (:process
-       (ignore-errors (uiop:terminate-process process :urgent t)))
-      (:process-group
-       (ignore-errors (posix--terminate-process-group process)))))
-  ; mallet:suppress no-ignore-errors -- the process may already be reaped, and cleanup must go on
-  (ignore-errors (execute--wait-process process))
-  nil)
+(defun execute--cleanup-process-in-background (plan process)
+  "Retain ownership of PROCESS and keep terminating it after a deadline expires."
+  (sb-thread:make-thread
+   (lambda ()
+     (loop while (ignore-errors (uiop:process-alive-p process)) do
+       (ignore-errors
+         (ecase (sandbox-plan-termination-scope plan)
+           (:process (uiop:terminate-process process :urgent t))
+           (:process-group (posix--terminate-process-group process))))
+       (sleep 0.01))
+     (ignore-errors (execute--wait-process process)))
+   :name "sandbox native process cleanup"))
+
+(defun execute--terminate-process (plan process termination-timeout)
+  "Urgently terminate and reap PLAN's process within TERMINATION-TIMEOUT.
+
+When the deadline expires, transfer cleanup ownership to a reaper thread and
+signal a typed condition instead of reporting a still-running process stopped."
+  (let ((deadline (+ (/ (get-internal-real-time)
+                        (coerce internal-time-units-per-second 'double-float))
+                     termination-timeout)))
+    (ignore-errors
+      (when (uiop:process-alive-p process)
+        (ecase (sandbox-plan-termination-scope plan)
+          (:process (uiop:terminate-process process :urgent t))
+          (:process-group (posix--terminate-process-group process)))))
+    (loop while (and (ignore-errors (uiop:process-alive-p process))
+                     (< (/ (get-internal-real-time)
+                           (coerce internal-time-units-per-second 'double-float))
+                        deadline))
+          do (sleep 0.01))
+    (if (ignore-errors (uiop:process-alive-p process))
+        (let ((cleanup-thread (execute--cleanup-process-in-background plan process)))
+          (error 'sandbox-process-cleanup-error
+                 :message "Native process cleanup exceeded its deadline."
+                 :command (cons (uiop:native-namestring (sandbox-plan-program plan))
+                                (sandbox-plan-arguments plan))
+                 :process process :alive-p t
+                 :termination-timeout termination-timeout
+                 :cleanup-thread cleanup-thread))
+        (ignore-errors (execute--wait-process process)))))
 
 (defun execute--join-reader (thread capture)
   "Join THREAD with bounded grace; interrupt a pipe held open by descendants."
@@ -167,9 +196,9 @@ scope. Polling status observes native exit without depending on that wakeup."
                                   (coerce internal-time-units-per-second 'double-float))))
 
 (defun execute--run-plan
-    (plan &key input timeout merge-output-p output-limit error-output-limit
-               capture-directory retain-output-p (capture-byte-limit 67108864)
-               cancel-function capture-created-function capture-function)
+    (plan &key input timeout (termination-timeout 1.0) merge-output-p output-limit error-output-limit
+          capture-directory retain-output-p (capture-byte-limit 67108864)
+          cancel-function capture-created-function capture-function)
   "Run PLAN with bounded raw pipes and unwind-safe capture ownership."
   (let* ((started        (get-internal-real-time))
          (output-capture nil)
@@ -243,10 +272,10 @@ scope. Polling status observes native exit without depending on that wakeup."
       ;; metadata callbacks and transient cleanup have all been discharged.
       (sb-sys:without-interrupts
         (when process
-          (unless (eq status ':exited)
-            (execute--terminate-process plan process))
-          ; mallet:suppress no-ignore-errors -- a failed wait leaves the exit code NIL in the result
-          (setf exit-code (ignore-errors (execute--wait-process process))))
+            (unless (eq status ':exited)
+              (execute--terminate-process plan process termination-timeout))
+            ; mallet:suppress no-ignore-errors -- a failed wait leaves the exit code NIL in the result
+            (setf exit-code (ignore-errors (execute--wait-process process))))
         (dolist (reader readers)
           (execute--join-reader (first reader) (rest reader)))
         (when process
@@ -284,6 +313,7 @@ scope. Polling status observes native exit without depending on that wakeup."
 (defun run-sandboxed
     (program arguments
      &key policy working-directory environment clear-environment-p input timeout
+       (termination-timeout 1.0)
        merge-output-p (output-limit nil output-limit-provided-p)
        (error-output-limit nil error-output-limit-provided-p) capture-directory
        retain-output-p (capture-byte-limit 67108864) cancel-function
@@ -295,6 +325,9 @@ CAPTURE-BYTE-LIMIT is a finite per-stream disk maximum; excess bytes are drained
 CANCEL-FUNCTION is polled while the child runs. Legacy limits count characters.
 CAPTURE-CREATED-FUNCTION receives initial incomplete metadata before launch;
 an error in that callback prevents launch and invokes final CAPTURE-FUNCTION."
+  (unless (and (realp termination-timeout) (plusp termination-timeout))
+    (error 'sandbox-policy-error
+           :message "TERMINATION-TIMEOUT must be a positive number of seconds."))
   (unless (or (null timeout) (and (realp timeout) (plusp timeout)))
     (error 'sandbox-policy-error
            :message "TIMEOUT must be NIL or a positive number of seconds."))
@@ -312,23 +345,25 @@ an error in that callback prevents launch and invokes final CAPTURE-FUNCTION."
       (error 'sandbox-policy-error :message "CAPTURE-DIRECTORY must already exist.")))
   (let ((plan (sandbox-build-plan program arguments
                                   :policy policy :working-directory working-directory
-                                  :environment         environment
+                                  :environment environment
                                   :clear-environment-p clear-environment-p)))
     (unwind-protect
          (execute--run-plan plan
-                            :input                    input
-                            :timeout                  timeout
-                            :merge-output-p           merge-output-p
-                            :output-limit             output-limit
-                            :error-output-limit       error-output-limit
-                            :capture-directory        capture-directory
-                            :retain-output-p          retain-output-p
-                            :capture-byte-limit       capture-byte-limit
-                            :cancel-function          cancel-function
+                            :input input
+                            :timeout timeout
+                            :termination-timeout termination-timeout
+                            :merge-output-p merge-output-p
+                            :output-limit output-limit
+                            :error-output-limit error-output-limit
+                            :capture-directory capture-directory
+                            :retain-output-p retain-output-p
+                            :capture-byte-limit capture-byte-limit
+                            :cancel-function cancel-function
                             :capture-created-function capture-created-function
-                            :capture-function         capture-function)
+                            :capture-function capture-function)
       (sb-sys:without-interrupts
         (unwind-protect
              (sandbox-plan-cleanup plan)
           (dolist (path (reverse (sandbox-plan-cleanup-paths plan)))
-            (execute--safe-delete path)))))))
+            (execute--safe-delete path))))))
+)
