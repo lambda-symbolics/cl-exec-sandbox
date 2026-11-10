@@ -48,8 +48,17 @@
     :reader sandbox-process-cleanup-error-termination-timeout
     :type real
     :documentation "The overall native termination and reaping deadline.")
-   (cleanup-thread
-    :initarg :cleanup-thread
-    :reader sandbox-process-cleanup-error-cleanup-thread
-    :documentation "The thread retaining cleanup ownership after the deadline."))
+     (cleanup-thread
+      :initarg :cleanup-thread
+      :reader sandbox-process-cleanup-error-cleanup-thread
+      :documentation "The thread retaining cleanup ownership after the deadline.")
+     (cleanup-retry
+      :initarg :cleanup-retry
+      :reader sandbox-process-cleanup-error-cleanup-retry
+      :documentation "A function the caller can invoke to retry cleanup when thread creation failed.")
+     (cleanup-readers
+      :initarg :cleanup-readers
+      :reader sandbox-process-cleanup-error-cleanup-readers
+      :initform nil
+      :documentation "Capture reader threads that remained unfinished."))
   (:documentation "Native process termination or reaping exceeded its deadline."))

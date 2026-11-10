@@ -130,76 +130,90 @@ must never be turned into a claim that native cleanup completed."
       (if (uiop:process-alive-p process) ':alive ':dead)
     (error () ':unknown)))
 
-(defun execute--cleanup-process (plan process)
-  "Terminate PROCESS and reap it, retaining ownership until WAIT-PROCESS returns."
-  (loop
-    (let ((state (execute--process-state process)))
-      (when (eq state ':dead)
+  (defun execute--cleanup-process (plan process &optional deadline)
+    "Terminate PROCESS and reap it, retaining ownership until WAIT-PROCESS returns.
+
+When DEADLINE is supplied, stop retrying at that monotonic deadline and return NIL;
+otherwise keep ownership until native cleanup succeeds."
+    (loop
+      (when (and deadline (>= (execute--monotonic-seconds) deadline))
+        (return nil))
+      (let ((state (execute--process-state process)))
+        (when (eq state ':dead)
+          (handler-case
+              (progn
+                (uiop:wait-process process)
+                (return t))
+            (error () nil)))
+        ;; Unknown liveness is not proof of exit.  Keep trying the native cleanup
+        ;; operation; the eventual wait is the only proof that the child was reaped.
         (handler-case
-            (progn
-              (uiop:wait-process process)
-              (return t))
-          (error () nil)))
-      ;; Unknown liveness is not proof of exit.  Keep trying the native cleanup
-      ;; operation; the eventual wait is the only proof that the child was reaped.
-      (handler-case
-          (ecase (sandbox-plan-termination-scope plan)
-            (:process (uiop:terminate-process process :urgent t))
-            (:process-group (posix--terminate-process-group process)))
-        (error () nil))
-      (sleep 0.01))))
+            (ecase (sandbox-plan-termination-scope plan)
+              (:process (uiop:terminate-process process :urgent t))
+              (:process-group (posix--terminate-process-group process)))
+          (error () nil))
+        (sleep (min 0.01 (max 0 (- (or deadline (+ (execute--monotonic-seconds) 0.01))
+                                   (execute--monotonic-seconds))))))))
 
-(defun execute--cleanup-process-in-background (plan process)
-  "Start a thread retaining PROCESS cleanup ownership until it is reaped."
-  (sb-thread:make-thread
-   (lambda () (execute--cleanup-process plan process))
-   :name "sandbox native process cleanup"))
+  (defun execute--cleanup-process-in-background (plan process)
+    "Start a thread retaining PROCESS cleanup ownership until it is reaped."
+    (sb-thread:make-thread
+     (lambda () (execute--cleanup-process plan process))
+     :name "sandbox native process cleanup"))
 
-(defun execute--terminate-process (plan process termination-timeout)
-  "Terminate and reap PROCESS under one overall deadline.
+  (defun execute--terminate-process (plan process termination-timeout)
+    "Terminate and reap PROCESS under one overall deadline.
 
-The cleanup worker is created before native termination so a blocking native
-call is covered by the deadline.  If the deadline expires, the worker remains
-the cleanup owner and a typed condition reports it to the caller."
-  (let* ((deadline (+ (execute--monotonic-seconds) termination-timeout))
-         (cleanup-thread
-           (handler-case
-               (execute--cleanup-process-in-background plan process)
-             (error (condition)
-               (error 'sandbox-process-cleanup-error
-                      :message (format nil "Could not start native process cleanup: ~A"
-                                       condition)
-                      :command (cons (uiop:native-namestring (sandbox-plan-program plan))
-                                     (sandbox-plan-arguments plan))
-                      :process process
-                      :alive-p t
-                      :termination-timeout termination-timeout
-                      :cleanup-thread nil)))))
-    (unless (sb-thread:join-thread
-             cleanup-thread
-             :timeout (max 0 (- deadline (execute--monotonic-seconds)))
-             :default nil)
-      (error 'sandbox-process-cleanup-error
-             :message "Native process cleanup exceeded its deadline."
-             :command (cons (uiop:native-namestring (sandbox-plan-program plan))
-                            (sandbox-plan-arguments plan))
-             :process process
-             ;; Until the worker has returned, a dead observation is not enough
-             ;; to establish that native reaping completed.
-             :alive-p t
-             :termination-timeout termination-timeout
-             :cleanup-thread cleanup-thread))))
+A thread-creation failure gets a bounded synchronous attempt and a retry owner.
+A deadline condition retains the background cleanup thread as the owner."
+    (let* ((deadline (+ (execute--monotonic-seconds) termination-timeout))
+           (cleanup-retry (lambda ()
+                            (execute--cleanup-process-in-background plan process)))
+           (cleanup-thread
+             (handler-case
+                 (execute--cleanup-process-in-background plan process)
+               (error (condition)
+                 (if (execute--cleanup-process plan process deadline)
+                     nil
+                     (error 'sandbox-process-cleanup-error
+                            :message (format nil "Could not start native process cleanup: ~A"
+                                             condition)
+                            :command (cons (uiop:native-namestring (sandbox-plan-program plan))
+                                           (sandbox-plan-arguments plan))
+                            :process process
+                            :alive-p t
+                            :termination-timeout termination-timeout
+                            :cleanup-thread nil
+                             :cleanup-retry cleanup-retry))))))
+      (when cleanup-thread
+        (unless (sb-thread:join-thread
+                 cleanup-thread
+                 :timeout (max 0 (- deadline (execute--monotonic-seconds)))
+                 :default nil)
+          (error 'sandbox-process-cleanup-error
+                 :message "Native process cleanup exceeded its deadline."
+                 :command (cons (uiop:native-namestring (sandbox-plan-program plan))
+                                (sandbox-plan-arguments plan))
+                 :process process
+                 ;; Until the worker has returned, a dead observation is not enough
+                 ;; to establish that native reaping completed.
+                 :alive-p t
+                 :termination-timeout termination-timeout
+                 :cleanup-thread cleanup-thread
+                 :cleanup-retry cleanup-retry)))))
 
-(defun execute--join-reader (thread capture)
-  "Join THREAD with bounded grace; interrupt a pipe held open by descendants."
-  ; mallet:suppress no-ignore-errors -- the reader may already be gone, and the capture status records an interruption
-  (unless (ignore-errors (sb-thread:join-thread thread :timeout 0.5 :default nil))
-    (when (sb-thread:thread-alive-p thread)
-      (ignore-errors (sb-thread:terminate-thread thread))
-      (ignore-errors (sb-thread:join-thread thread :timeout 0.5 :default nil))
-      (unless (member (sandbox-capture-status capture) '(:limit :write-error))
-        (setf (sandbox-capture-status capture) ':interrupted))))
-  nil)
+  (defun execute--join-reader (thread capture)
+    "Join THREAD with bounded grace; return it when ownership remains unfinished."
+    (let ((joined (ignore-errors
+                    (sb-thread:join-thread thread :timeout 0.5 :default nil))))
+      (unless joined
+        (when (sb-thread:thread-alive-p thread)
+          (ignore-errors (sb-thread:terminate-thread thread))
+          (ignore-errors (sb-thread:join-thread thread :timeout 0.5 :default nil))
+          (unless (member (sandbox-capture-status capture) '(:limit :write-error))
+            (setf (sandbox-capture-status capture) ':interrupted)))
+        (when (sb-thread:thread-alive-p thread)
+          thread))))
 
 (defun execute--render-capture (result capture limit &key output-slot truncated-slot)
   "Render a legacy prefix without hiding capture failures from the callback."
@@ -230,16 +244,18 @@ the cleanup owner and a typed condition reports it to the caller."
           capture-directory retain-output-p (capture-byte-limit 67108864)
           cancel-function capture-created-function capture-function)
   "Run PLAN with bounded raw pipes and unwind-safe capture ownership."
-  (let* ((started        (get-internal-real-time))
-         (output-capture nil)
-         (error-capture  nil)
-         (process        nil)
-         (readers        nil)
-         (status         ':interrupted)
-         (exit-code      nil)
-         (launch-error   nil)
-         (result         nil))
-    (unwind-protect
+    (let* ((started        (get-internal-real-time))
+           (output-capture nil)
+           (error-capture  nil)
+           (process        nil)
+           (readers        nil)
+           (unfinished-readers nil)
+           (status         ':interrupted)
+           (exit-code      nil)
+           (launch-error   nil)
+           (cleanup-error  nil)
+           (result         nil))
+      (unwind-protect
          (progn
            (handler-case
                (progn
@@ -298,40 +314,50 @@ the cleanup owner and a typed condition reports it to the caller."
                            (return)))
                         (sleep 0.01))
                (when (eq status ':interrupted) (setf status ':exited)))))
-      ;; Defer repeated asynchronous cancellation until native ownership, files,
-      ;; metadata callbacks and transient cleanup have all been discharged.
-      (sb-sys:without-interrupts
-        (when process
+        ;; Defer repeated asynchronous cancellation until native ownership, files,
+        ;; metadata callbacks and transient cleanup have all been discharged.
+        (sb-sys:without-interrupts
+          (when process
             (unless (eq status ':exited)
-              (execute--terminate-process plan process termination-timeout))
-            ; mallet:suppress no-ignore-errors -- a failed wait leaves the exit code NIL in the result
-            (setf exit-code (ignore-errors (execute--wait-process process))))
-        (dolist (reader readers)
-          (execute--join-reader (first reader) (rest reader)))
-        (when process
-          ; mallet:suppress no-ignore-errors -- a failed close of a drained pipe must not stop cleanup
-          (ignore-errors (close (uiop:process-info-output process)))
-          (unless merge-output-p
+              (handler-case
+                  (execute--terminate-process plan process termination-timeout)
+                (sandbox-process-cleanup-error (condition)
+                  (setf cleanup-error condition))))
+            ;; A cleanup worker that outlives the deadline owns the native wait.
+            ;; Do not block here and defeat the caller's deadline.
+            (unless cleanup-error
+              (setf exit-code (ignore-errors (execute--wait-process process)))))
+          (dolist (reader readers)
+            (let ((unfinished (execute--join-reader (first reader) (rest reader))))
+              (when unfinished
+                (push unfinished unfinished-readers))))
+          (when process
             ; mallet:suppress no-ignore-errors -- a failed close of a drained pipe must not stop cleanup
-            (ignore-errors (close (uiop:process-info-error-output process)))))
-        (capture--finish output-capture status)
-        (capture--finish error-capture status)
-        (setf result (execute--capture-result started
-                                             :output-capture output-capture
-                                             :error-capture  error-capture
-                                             :status status :exit-code exit-code))
-        (unwind-protect
-             (progn
-               (execute--render-capture result output-capture output-limit
-                                        :output-slot 'output :truncated-slot 'output-truncated-p)
-               (execute--render-capture result error-capture error-output-limit
-                                        :output-slot 'error-output :truncated-slot 'error-output-truncated-p)
-               (when capture-function (funcall capture-function result)))
-          (unless (or retain-output-p capture-directory)
-            (when output-capture
-              (execute--safe-delete (sandbox-capture-path output-capture)))
-            (when error-capture
-              (execute--safe-delete (sandbox-capture-path error-capture)))))))
+            (ignore-errors (close (uiop:process-info-output process)))
+            (unless merge-output-p
+              ; mallet:suppress no-ignore-errors -- a failed close of a drained pipe must not stop cleanup
+              (ignore-errors (close (uiop:process-info-error-output process)))))
+          (capture--finish output-capture status)
+          (capture--finish error-capture status)
+          (setf result (execute--capture-result started
+                                                :output-capture output-capture
+                                                :error-capture  error-capture
+                                                :status status :exit-code exit-code))
+          (unwind-protect
+               (progn
+                 (execute--render-capture result output-capture output-limit
+                                          :output-slot 'output :truncated-slot 'output-truncated-p)
+                 (execute--render-capture result error-capture error-output-limit
+                                          :output-slot 'error-output :truncated-slot 'error-output-truncated-p)
+                 (when capture-function (funcall capture-function result)))
+            (unless (or retain-output-p capture-directory)
+              (when output-capture
+                (execute--safe-delete (sandbox-capture-path output-capture)))
+              (when error-capture
+                (execute--safe-delete (sandbox-capture-path error-capture))))))
+        (when cleanup-error
+          (setf (slot-value cleanup-error 'cleanup-readers) unfinished-readers)
+            (error cleanup-error)))
     (when launch-error
       (error 'sandbox-execution-error
              :message (format nil "Could not launch sandbox: ~A" launch-error)

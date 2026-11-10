@@ -17,6 +17,8 @@ Windows.")
    #:sandbox-process-cleanup-error-alive-p
    #:sandbox-process-cleanup-error-termination-timeout
    #:sandbox-process-cleanup-error-cleanup-thread
+     #:sandbox-process-cleanup-error-cleanup-retry
+     #:sandbox-process-cleanup-error-cleanup-readers
    #:filesystem-rule
    #:make-filesystem-rule
    #:filesystem-rule-kind

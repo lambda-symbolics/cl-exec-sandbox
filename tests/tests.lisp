@@ -818,6 +818,27 @@ host. They do not verify that macOS enforces the profile."
        (sandbox-unavailable () t))
      "non-local or aliased paths are rejected")))
 
+  (defun test-cleanup-thread-creation-fallback ()
+    "Test bounded synchronous cleanup when a cleanup worker cannot be created."
+    (let ((original (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background))
+          (result nil))
+      (unwind-protect
+           (progn
+             (setf (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background)
+                   (lambda (&rest arguments)
+                     (declare (ignore arguments))
+                     (error "Synthetic cleanup worker creation failure.")))
+             (setf result
+                   (run-sandboxed "/bin/sh" '("-c" "sleep 1")
+                                  :policy (read-only-sandbox-policy)
+                                  :timeout 0.01
+                                  :termination-timeout 0.5))
+             (test-assert (sandbox-result-timed-out-p result)
+                          "worker creation fallback preserves timeout metadata"))
+        (setf (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background)
+              original)))
+    nil)
+
 (defun run-tests ()
   "Run portable cases and host-supported enforcement cases, reporting skips."
   (setf *test-count* 0)
@@ -830,6 +851,7 @@ host. They do not verify that macOS enforces the profile."
   (test-process-group-platform-support)
   (test-direct-timeout-descendant-cleanup)
     (test-native-cleanup-condition-contract)
+    (test-cleanup-thread-creation-fallback)
   (test-interrupted-execution-cleanup)
   (test-interrupted-launch-ownership)
   (run-capture-tests)
