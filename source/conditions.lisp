@@ -35,30 +35,36 @@
 
 (define-condition sandbox-process-cleanup-error (sandbox-execution-error)
   ((process
-    :initarg :process
-    :reader sandbox-process-cleanup-error-process
+    :initarg       :process
+    :reader        sandbox-process-cleanup-error-process
     :documentation "The native process whose cleanup remains owned by the sandbox.")
    (alive-p
-    :initarg :alive-p
-    :reader sandbox-process-cleanup-error-alive-p
-    :type boolean
+    :initarg       :alive-p
+    :reader        sandbox-process-cleanup-error-alive-p
+    :type          boolean
     :documentation "Whether the process was still alive when cleanup expired.")
    (termination-timeout
-    :initarg :termination-timeout
-    :reader sandbox-process-cleanup-error-termination-timeout
-    :type real
+    :initarg       :termination-timeout
+    :reader        sandbox-process-cleanup-error-termination-timeout
+    :type          real
     :documentation "The overall native termination and reaping deadline.")
-     (cleanup-thread
-      :initarg :cleanup-thread
-      :reader sandbox-process-cleanup-error-cleanup-thread
-      :documentation "The thread retaining cleanup ownership after the deadline.")
-     (cleanup-retry
-      :initarg :cleanup-retry
-      :reader sandbox-process-cleanup-error-cleanup-retry
-      :documentation "A function the caller can invoke to retry cleanup when thread creation failed.")
-     (cleanup-readers
-      :initarg :cleanup-readers
-      :reader sandbox-process-cleanup-error-cleanup-readers
-      :initform nil
-      :documentation "Capture reader threads that remained unfinished."))
-  (:documentation "Native process termination or reaping exceeded its deadline."))
+   (cleanup-thread
+    :initarg       :cleanup-thread
+    :initform      nil
+    :reader        sandbox-process-cleanup-error-cleanup-thread
+    :documentation "The thread retaining native cleanup ownership, when available.")
+   (cleanup-retry
+    :initarg       :cleanup-retry
+    :reader        sandbox-process-cleanup-error-cleanup-retry
+    :documentation "A function returning the existing cleanup owner or starting one when resources permit.")
+   (cleanup-readers
+    :initarg       :cleanup-readers
+    :reader        sandbox-process-cleanup-error-cleanup-readers
+    :initform      nil
+    :documentation "Capture reader threads that remained unfinished.")
+   (cleanup-errors
+    :initarg       :cleanup-errors
+    :reader        sandbox-process-cleanup-error-cleanup-errors
+    :initform      nil
+    :documentation "Secondary capture finalization, rendering or callback failures."))
+  (:documentation "Native process cleanup could not finish within its deadline."))

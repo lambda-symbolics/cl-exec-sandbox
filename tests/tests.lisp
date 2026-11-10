@@ -465,8 +465,8 @@ host. They do not verify that macOS enforces the profile."
   (let ((condition nil))
     (handler-case
         (run-sandboxed "/bin/sh" '("-c" "sleep 2")
-                       :policy (read-only-sandbox-policy)
-                       :timeout 0.01
+                       :policy              (read-only-sandbox-policy)
+                       :timeout             0.01
                        :termination-timeout 0.001)
       (sandbox-process-cleanup-error (caught)
         (setf condition caught)))
@@ -476,8 +476,8 @@ host. They do not verify that macOS enforces the profile."
                    "cleanup condition exposes the native process")
       (test-assert (sandbox-process-cleanup-error-alive-p condition)
                    "cleanup condition does not claim an unobserved stop")
-        (test-assert (plusp (sandbox-process-cleanup-error-termination-timeout condition))
-                     "cleanup condition exposes a positive configured deadline")
+      (test-assert (plusp (sandbox-process-cleanup-error-termination-timeout condition))
+                   "cleanup condition exposes a positive configured deadline")
       (let ((thread (sandbox-process-cleanup-error-cleanup-thread condition)))
         (test-assert thread "cleanup condition exposes its cleanup owner")
         (when thread
@@ -818,26 +818,167 @@ host. They do not verify that macOS enforces the profile."
        (sandbox-unavailable () t))
      "non-local or aliased paths are rejected")))
 
-  (defun test-cleanup-thread-creation-fallback ()
-    "Test bounded synchronous cleanup when a cleanup worker cannot be created."
-    (let ((original (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background))
-          (result nil))
+(defun test-cleanup-thread-creation-fallback ()
+  "Retain retryable native ownership when worker creation or capture cleanup fails."
+  (dolist (failure '(nil :finish :render :callback))
+    (let* ((start-name     'cl-exec-sandbox::execute--cleanup-process-in-background)
+           (cleanup-name   'cl-exec-sandbox::execute--cleanup-process)
+           (finish-name    'cl-exec-sandbox::capture--finish)
+           (render-name    'cl-exec-sandbox::execute--render-capture)
+           (originals      (mapcar (lambda (name) (cons name (symbol-function name)))
+                                   (list start-name cleanup-name finish-name render-name)))
+           (cleanup-calls  0)
+           (callback-calls 0)
+           (result         nil)
+           (condition      nil))
       (unwind-protect
            (progn
-             (setf (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background)
-                   (lambda (&rest arguments)
-                     (declare (ignore arguments))
-                     (error "Synthetic cleanup worker creation failure.")))
-             (setf result
-                   (run-sandboxed "/bin/sh" '("-c" "sleep 1")
-                                  :policy (read-only-sandbox-policy)
-                                  :timeout 0.01
-                                  :termination-timeout 0.5))
-             (test-assert (sandbox-result-timed-out-p result)
-                          "worker creation fallback preserves timeout metadata"))
-        (setf (symbol-function 'cl-exec-sandbox::execute--cleanup-process-in-background)
-              original)))
-    nil)
+             (unwind-protect
+                  (progn
+                    (setf (symbol-function start-name)
+                          (lambda (&rest arguments)
+                            (declare (ignore arguments))
+                            (error "Synthetic cleanup worker creation failure."))
+                          (symbol-function cleanup-name)
+                          (lambda (&rest arguments)
+                            (declare (ignore arguments))
+                            (incf cleanup-calls)
+                            (error "Native cleanup must not run on the caller.")))
+                    (when (member failure '(:finish :render))
+                      (setf (symbol-function (if (eq failure ':finish) finish-name render-name))
+                            (lambda (&rest arguments)
+                              (declare (ignore arguments))
+                              (error "Synthetic capture cleanup failure."))))
+                    (handler-case
+                        (run-sandboxed "/bin/sh" '("-c" "sleep 1")
+                                       :policy              (read-only-sandbox-policy)
+                                       :timeout             0.01
+                                       :termination-timeout 0.01
+                                       :capture-function
+                                       (lambda (metadata)
+                                         (setf result metadata)
+                                         (incf callback-calls)
+                                         (when (eq failure ':callback)
+                                           (error "Synthetic capture callback failure."))))
+                      (sandbox-process-cleanup-error (caught) (setf condition caught))))
+               (dolist (original originals)
+                 (setf (symbol-function (first original)) (rest original))))
+             (test-assert condition "worker creation failure returns explicit native ownership")
+             (test-assert (zerop cleanup-calls) "the caller never enters native cleanup")
+             (test-assert (= 1 callback-calls) "independent capture finalization invokes its callback once")
+             (test-assert (sandbox-result-timed-out-p result) "capture metadata records the timeout")
+             (test-assert (eq result (sandbox-execution-error-result condition))
+                          "cleanup ownership includes final capture metadata")
+             (test-assert (= (case failure ((:finish :render)
+                                            2)
+                                           (:callback
+                                            1)
+                                           (otherwise
+                                            0))
+                             (length (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-errors condition)))
+                          "secondary cleanup failures do not replace native ownership")
+             (dolist (capture (list (sandbox-result-output-capture result)
+                                    (sandbox-result-error-capture result)))
+               (test-assert (not (probe-file (sandbox-capture-path capture)))
+                            "transient captures are deleted despite cleanup failures"))
+             (unless failure
+               (let ((original-start (symbol-function start-name))
+                     (starts         0)
+                     (interrupted    nil)
+                     (target         sb-thread:*current-thread*)
+                     (queued         (sb-thread:make-semaphore :count 0)))
+                 (unwind-protect
+                      (progn
+                        (setf (symbol-function start-name)
+                              (lambda (&rest arguments)
+                                (incf starts)
+                                (let* ((owner (apply original-start arguments))
+                                       (interrupter
+                                         (sb-thread:make-thread
+                                          (lambda ()
+                                            (sb-thread:interrupt-thread
+                                             target (lambda () (error "Synthetic retry interruption.")))
+                                            (sb-thread:signal-semaphore queued)))))
+                                  (sb-thread:wait-on-semaphore queued)
+                                  (sb-thread:join-thread interrupter :timeout 1 :default nil)
+                                  owner)))
+                        (handler-case
+                            (funcall (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-retry condition))
+                          (error () (setf interrupted t)))
+                        (test-assert interrupted "retry publication defers asynchronous interruption")
+                        (funcall (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-retry condition))
+                        (test-assert (= 1 starts) "an interrupted retry does not create another owner"))
+                   (setf (symbol-function start-name) original-start))))
+             (let* ((retry (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-retry condition))
+                    (owner (funcall retry)))
+               (test-assert (eq owner (funcall retry)) "cleanup retries reuse one owner")
+               (test-assert (eq owner (sandbox-process-cleanup-error-cleanup-thread condition))
+                            "the cleanup condition exposes the retry owner")
+               (test-assert (sb-thread:join-thread owner :timeout 5 :default nil)
+                            "the retry owner completes native reaping")))
+        (when condition
+          (let ((owner (funcall (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-retry condition))))
+            (sb-thread:join-thread owner :timeout 5 :default nil))))))
+  nil)
+
+(defun test-cleanup-probe-failure ()
+  "A filesystem probe error cannot replace transferred cleanup ownership."
+  (let ((original (symbol-function 'probe-file)))
+    (sb-ext:without-package-locks
+      (unwind-protect
+           (progn
+             (setf (symbol-function 'probe-file)
+                   (lambda (path) (error 'file-error :pathname path)))
+             (test-assert (null (cl-exec-sandbox::execute--safe-delete #P"absent-capture"))
+                          "transient deletion contains filesystem observation failure"))
+        (setf (symbol-function 'probe-file) original))))
+  nil)
+
+(defun test-unfinished-capture-ownership ()
+  "Transfer surviving reader threads and captures even after normal process exit."
+  (let ((original    (symbol-function 'cl-exec-sandbox::capture--drain))
+        (gate        (sb-thread:make-semaphore :count 0))
+        (reader-lock (sb-thread:make-mutex :name "capture ownership test"))
+        (readers     nil)
+        (condition   nil))
+    (unwind-protect
+         (progn
+           (setf (symbol-function 'cl-exec-sandbox::capture--drain)
+                 (lambda (stream capture limit)
+                   (sb-sys:without-interrupts
+                     (sb-thread:with-mutex (reader-lock)
+                       (push sb-thread:*current-thread* readers))
+                     (sb-thread:wait-on-semaphore gate))
+                   (funcall original stream capture limit)))
+           (handler-case
+               (run-sandboxed "/bin/sh" '("-c" "printf ready")
+                              :policy (read-only-sandbox-policy))
+             (sandbox-process-cleanup-error (caught) (setf condition caught)))
+           (test-assert condition "normal exit reports surviving capture ownership")
+           (test-assert (not (sandbox-process-cleanup-error-alive-p condition))
+                        "capture ownership does not report an unreaped native process")
+           (test-assert (= 2 (length (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-readers condition)))
+                        "both surviving reader threads are inspectable")
+           (let ((result (sandbox-execution-error-result condition)))
+             (test-assert (eq ':exited (sandbox-result-status result))
+                          "capture cleanup failure preserves process completion")
+             (dolist (capture (list (sandbox-result-output-capture result)
+                                    (sandbox-result-error-capture result)))
+               (test-assert (and (sandbox-capture-retained-p capture)
+                                 (probe-file (sandbox-capture-path capture)))
+                            "unfinished readers transfer capture file ownership")
+               (test-assert (not (sandbox-capture-complete-p capture))
+                            "a live capture is not marked complete"))))
+      (setf (symbol-function 'cl-exec-sandbox::capture--drain) original)
+      (sb-thread:signal-semaphore gate 2)
+      (dolist (reader readers)
+        (sb-thread:join-thread reader :timeout 5 :default nil))
+      (when condition
+        (let ((result (sandbox-execution-error-result condition)))
+          (dolist (capture (list (sandbox-result-output-capture result)
+                                 (sandbox-result-error-capture result)))
+            (delete-file (sandbox-capture-path capture)))))))
+  nil)
 
 (defun run-tests ()
   "Run portable cases and host-supported enforcement cases, reporting skips."
@@ -850,8 +991,10 @@ host. They do not verify that macOS enforces the profile."
   (test-external-execution-without-process-group-helper)
   (test-process-group-platform-support)
   (test-direct-timeout-descendant-cleanup)
-    (test-native-cleanup-condition-contract)
-    (test-cleanup-thread-creation-fallback)
+  (test-native-cleanup-condition-contract)
+  (test-cleanup-thread-creation-fallback)
+  (test-cleanup-probe-failure)
+  (test-unfinished-capture-ownership)
   (test-interrupted-execution-cleanup)
   (test-interrupted-launch-ownership)
   (run-capture-tests)
