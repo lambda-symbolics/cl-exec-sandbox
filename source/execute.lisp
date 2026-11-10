@@ -356,11 +356,15 @@ the caller rather than entering potentially blocking native operations."
               (when unfinished
                 (push unfinished unfinished-readers))))
           (when process
-            ; mallet:suppress no-ignore-errors -- a failed close of a drained pipe must not stop cleanup
-            (ignore-errors (close (uiop:process-info-output process)))
-            (unless merge-output-p
-              ; mallet:suppress no-ignore-errors -- a failed close of a drained pipe must not stop cleanup
-              (ignore-errors (close (uiop:process-info-error-output process)))))
+            (flet ((reader-thread (capture)
+                     (first (find capture readers :key #'rest :test #'eq))))
+              (unless (member (reader-thread output-capture) unfinished-readers :test #'eq)
+                (handler-case (close (uiop:process-info-output process))
+                  (error () nil)))
+              (unless (or merge-output-p
+                          (member (reader-thread error-capture) unfinished-readers :test #'eq))
+                (handler-case (close (uiop:process-info-error-output process))
+                  (error () nil)))))
           (when unfinished-readers
             (unless cleanup-error
               (setf cleanup-error

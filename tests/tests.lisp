@@ -940,16 +940,21 @@ host. They do not verify that macOS enforces the profile."
         (gate        (sb-thread:make-semaphore :count 0))
         (reader-lock (sb-thread:make-mutex :name "capture ownership test"))
         (readers     nil)
+        (streams     nil)
         (condition   nil))
     (unwind-protect
          (progn
            (setf (symbol-function 'cl-exec-sandbox::capture--drain)
                  (lambda (stream capture limit)
-                   (sb-sys:without-interrupts
-                     (sb-thread:with-mutex (reader-lock)
-                       (push sb-thread:*current-thread* readers))
-                     (sb-thread:wait-on-semaphore gate))
-                   (funcall original stream capture limit)))
+                   (unwind-protect
+                        (progn
+                          (sb-sys:without-interrupts
+                            (sb-thread:with-mutex (reader-lock)
+                              (push sb-thread:*current-thread* readers)
+                              (push stream streams))
+                            (sb-thread:wait-on-semaphore gate))
+                          (funcall original stream capture limit))
+                     (close stream))))
            (handler-case
                (run-sandboxed "/bin/sh" '("-c" "printf ready")
                               :policy (read-only-sandbox-policy))
@@ -959,6 +964,8 @@ host. They do not verify that macOS enforces the profile."
                         "capture ownership does not report an unreaped native process")
            (test-assert (= 2 (length (cl-exec-sandbox:sandbox-process-cleanup-error-cleanup-readers condition)))
                         "both surviving reader threads are inspectable")
+           (test-assert (every #'open-stream-p streams)
+                        "live reader owners retain their native pipes")
            (let ((result (sandbox-execution-error-result condition)))
              (test-assert (eq ':exited (sandbox-result-status result))
                           "capture cleanup failure preserves process completion")
