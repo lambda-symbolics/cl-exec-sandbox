@@ -7,6 +7,11 @@
                 #:sandbox-unavailable-capability
                 #:sandbox-execution-error
                 #:sandbox-execution-error-result
+                  #:sandbox-process-cleanup-error
+                  #:sandbox-process-cleanup-error-process
+                  #:sandbox-process-cleanup-error-alive-p
+                  #:sandbox-process-cleanup-error-termination-timeout
+                  #:sandbox-process-cleanup-error-cleanup-thread
                 #:make-filesystem-rule
                 #:make-sandbox-policy
                 #:sandbox-policy-filesystem-rules

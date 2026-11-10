@@ -460,6 +460,30 @@ host. They do not verify that macOS enforces the profile."
      "Windows does not claim POSIX process-group supervision"))
   nil)
 
+(defun test-native-cleanup-condition-contract ()
+  "Test deadline expiry reports the native cleanup owner without false success."
+  (let ((condition nil))
+    (handler-case
+        (run-sandboxed "/bin/sh" '("-c" "sleep 2")
+                       :policy (read-only-sandbox-policy)
+                       :timeout 0.01
+                       :termination-timeout 0.001)
+      (sandbox-process-cleanup-error (caught)
+        (setf condition caught)))
+    (test-assert condition "cleanup deadline signals a typed condition")
+    (when condition
+      (test-assert (sandbox-process-cleanup-error-process condition)
+                   "cleanup condition exposes the native process")
+      (test-assert (sandbox-process-cleanup-error-alive-p condition)
+                   "cleanup condition does not claim an unobserved stop")
+        (test-assert (plusp (sandbox-process-cleanup-error-termination-timeout condition))
+                     "cleanup condition exposes a positive configured deadline")
+      (let ((thread (sandbox-process-cleanup-error-cleanup-thread condition)))
+        (test-assert thread "cleanup condition exposes its cleanup owner")
+        (when thread
+          (sb-thread:join-thread thread :timeout 3 :default nil)))))
+  nil)
+
 (defun test-timeout ()
   "Test deadline supervision terminates a sandbox process."
   (let ((result
@@ -805,6 +829,7 @@ host. They do not verify that macOS enforces the profile."
   (test-external-execution-without-process-group-helper)
   (test-process-group-platform-support)
   (test-direct-timeout-descendant-cleanup)
+    (test-native-cleanup-condition-contract)
   (test-interrupted-execution-cleanup)
   (test-interrupted-launch-ownership)
   (run-capture-tests)

@@ -109,56 +109,86 @@
       #-sbcl
       (funcall ownership-function (launch)))))
 
-(defun execute--wait-process (process)
-  "Poll PROCESS to native exit before retrieving its final status.
+(defun execute--monotonic-seconds ()
+  "Return monotonic wall-clock seconds suitable for cleanup deadlines."
+  (/ (get-internal-real-time)
+     (coerce internal-time-units-per-second 'double-float)))
 
-Cleanup defers asynchronous interruptions. On SBCL, waiting for a running
-process enters an event loop whose SIGCHLD wakeup can be deferred in that
-scope. Polling status observes native exit without depending on that wakeup."
-  (loop while (uiop:process-alive-p process) do (sleep 0.01))
+(defun execute--wait-process (process)
+  "Wait for PROCESS and return its native exit status.
+
+This operation is used only after the process has completed cleanup; callers
+that need a deadline use the cleanup worker instead of blocking here."
   (uiop:wait-process process))
 
+(defun execute--process-state (process)
+  "Return :ALIVE, :DEAD, or :UNKNOWN for PROCESS.
+
+Unknown is deliberately retained as a live cleanup state: an observation error
+must never be turned into a claim that native cleanup completed."
+  (handler-case
+      (if (uiop:process-alive-p process) ':alive ':dead)
+    (error () ':unknown)))
+
+(defun execute--cleanup-process (plan process)
+  "Terminate PROCESS and reap it, retaining ownership until WAIT-PROCESS returns."
+  (loop
+    (let ((state (execute--process-state process)))
+      (when (eq state ':dead)
+        (handler-case
+            (progn
+              (uiop:wait-process process)
+              (return t))
+          (error () nil)))
+      ;; Unknown liveness is not proof of exit.  Keep trying the native cleanup
+      ;; operation; the eventual wait is the only proof that the child was reaped.
+      (handler-case
+          (ecase (sandbox-plan-termination-scope plan)
+            (:process (uiop:terminate-process process :urgent t))
+            (:process-group (posix--terminate-process-group process)))
+        (error () nil))
+      (sleep 0.01))))
+
 (defun execute--cleanup-process-in-background (plan process)
-  "Retain ownership of PROCESS and keep terminating it after a deadline expires."
+  "Start a thread retaining PROCESS cleanup ownership until it is reaped."
   (sb-thread:make-thread
-   (lambda ()
-     (loop while (ignore-errors (uiop:process-alive-p process)) do
-       (ignore-errors
-         (ecase (sandbox-plan-termination-scope plan)
-           (:process (uiop:terminate-process process :urgent t))
-           (:process-group (posix--terminate-process-group process))))
-       (sleep 0.01))
-     (ignore-errors (execute--wait-process process)))
+   (lambda () (execute--cleanup-process plan process))
    :name "sandbox native process cleanup"))
 
 (defun execute--terminate-process (plan process termination-timeout)
-  "Urgently terminate and reap PLAN's process within TERMINATION-TIMEOUT.
+  "Terminate and reap PROCESS under one overall deadline.
 
-When the deadline expires, transfer cleanup ownership to a reaper thread and
-signal a typed condition instead of reporting a still-running process stopped."
-  (let ((deadline (+ (/ (get-internal-real-time)
-                        (coerce internal-time-units-per-second 'double-float))
-                     termination-timeout)))
-    (ignore-errors
-      (when (uiop:process-alive-p process)
-        (ecase (sandbox-plan-termination-scope plan)
-          (:process (uiop:terminate-process process :urgent t))
-          (:process-group (posix--terminate-process-group process)))))
-    (loop while (and (ignore-errors (uiop:process-alive-p process))
-                     (< (/ (get-internal-real-time)
-                           (coerce internal-time-units-per-second 'double-float))
-                        deadline))
-          do (sleep 0.01))
-    (if (ignore-errors (uiop:process-alive-p process))
-        (let ((cleanup-thread (execute--cleanup-process-in-background plan process)))
-          (error 'sandbox-process-cleanup-error
-                 :message "Native process cleanup exceeded its deadline."
-                 :command (cons (uiop:native-namestring (sandbox-plan-program plan))
-                                (sandbox-plan-arguments plan))
-                 :process process :alive-p t
-                 :termination-timeout termination-timeout
-                 :cleanup-thread cleanup-thread))
-        (ignore-errors (execute--wait-process process)))))
+The cleanup worker is created before native termination so a blocking native
+call is covered by the deadline.  If the deadline expires, the worker remains
+the cleanup owner and a typed condition reports it to the caller."
+  (let* ((deadline (+ (execute--monotonic-seconds) termination-timeout))
+         (cleanup-thread
+           (handler-case
+               (execute--cleanup-process-in-background plan process)
+             (error (condition)
+               (error 'sandbox-process-cleanup-error
+                      :message (format nil "Could not start native process cleanup: ~A"
+                                       condition)
+                      :command (cons (uiop:native-namestring (sandbox-plan-program plan))
+                                     (sandbox-plan-arguments plan))
+                      :process process
+                      :alive-p t
+                      :termination-timeout termination-timeout
+                      :cleanup-thread nil)))))
+    (unless (sb-thread:join-thread
+             cleanup-thread
+             :timeout (max 0 (- deadline (execute--monotonic-seconds)))
+             :default nil)
+      (error 'sandbox-process-cleanup-error
+             :message "Native process cleanup exceeded its deadline."
+             :command (cons (uiop:native-namestring (sandbox-plan-program plan))
+                            (sandbox-plan-arguments plan))
+             :process process
+             ;; Until the worker has returned, a dead observation is not enough
+             ;; to establish that native reaping completed.
+             :alive-p t
+             :termination-timeout termination-timeout
+             :cleanup-thread cleanup-thread))))
 
 (defun execute--join-reader (thread capture)
   "Join THREAD with bounded grace; interrupt a pipe held open by descendants."
