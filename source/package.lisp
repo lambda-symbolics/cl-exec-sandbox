@@ -1,5 +1,5 @@
 (defpackage #:cl-exec-sandbox
-  (:documentation "Run external programs under a filesystem and network policy.
+  (:documentation "Run external programs with strict filesystem and network policies.
 Bubblewrap enforces the policy on Linux, Seatbelt on macOS, and AppContainer on
 Windows.")
   (:use #:cl)
