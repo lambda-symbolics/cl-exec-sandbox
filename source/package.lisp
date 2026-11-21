@@ -13,12 +13,17 @@ Windows.")
    #:sandbox-execution-error-command
    #:sandbox-execution-error-result
    #:sandbox-process-cleanup-error
+   #:sandbox-process-cleanup-error-owner
+   #:sandbox-cleanup-owner
+   #:sandbox-cleanup-poll
+   #:sandbox-cleanup-wait
+   #:sandbox-cleanup-status
    #:sandbox-process-cleanup-error-process
    #:sandbox-process-cleanup-error-alive-p
    #:sandbox-process-cleanup-error-termination-timeout
    #:sandbox-process-cleanup-error-cleanup-thread
-     #:sandbox-process-cleanup-error-cleanup-retry
-     #:sandbox-process-cleanup-error-cleanup-readers
+   #:sandbox-process-cleanup-error-cleanup-retry
+   #:sandbox-process-cleanup-error-cleanup-readers
    #:sandbox-process-cleanup-error-cleanup-errors
    #:filesystem-rule
    #:make-filesystem-rule

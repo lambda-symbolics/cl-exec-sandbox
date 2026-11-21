@@ -981,10 +981,43 @@ host. They do not verify that macOS enforces the profile."
       (dolist (reader readers)
         (sb-thread:join-thread reader :timeout 5 :default nil))
       (when condition
+        (test-assert (eq ':settled
+                         (cl-exec-sandbox:sandbox-cleanup-wait
+                          (cl-exec-sandbox:sandbox-process-cleanup-error-owner condition) :timeout 5))
+                     "released native pipe drains provide positive settlement"))
+      (when condition
         (let ((result (sandbox-execution-error-result condition)))
           (dolist (capture (list (sandbox-result-output-capture result)
                                  (sandbox-result-error-capture result)))
             (delete-file (sandbox-capture-path capture)))))))
+  nil)
+
+(defun test-cleanup-owner-proofs ()
+  "Retry an unsuccessful native worker and require explicit reader acknowledgment."
+  (let* ((starts 0)
+         (reader (sb-thread:make-thread (constantly nil)))
+         (drain  (cl-exec-sandbox::cleanup--make-reader
+                  :thread reader :finished (sb-thread:make-semaphore)))
+         (owner  (cl-exec-sandbox::cleanup--make-owner
+                  :readers (list drain)
+                  :starter (lambda ()
+                             (let ((attempt (incf starts)))
+                               (sb-thread:make-thread (lambda () (= attempt 2))))))))
+    (sb-thread:join-thread reader)
+    (test-assert (eq ':pending (getf (cl-exec-sandbox:sandbox-cleanup-status owner) :state))
+                 "status observes pending without starting cleanup")
+    (test-assert (zerop starts) "status started no worker")
+    (test-assert (eq ':pending (cl-exec-sandbox:sandbox-cleanup-wait owner :timeout 0.2))
+                 "a stopped reader without drain proof prevents settlement")
+    (let ((status (cl-exec-sandbox:sandbox-cleanup-status owner)))
+      (test-assert (and (= 2 starts) (getf status :reaped-p))
+                   "a first worker that returns no proof is replaced once")
+      (test-assert (and (zerop (getf status :cleanup-readers-alive))
+                        (not (getf (first (getf status :cleanup-readers)) :finished-p)))
+                   "worker liveness and reader completion are separate facts"))
+    (sb-thread:signal-semaphore (cl-exec-sandbox::cleanup-reader-finished drain))
+    (test-assert (eq ':settled (cl-exec-sandbox:sandbox-cleanup-poll owner))
+                 "positive reaping and reader proof settle the same owner"))
   nil)
 
 (defun run-tests ()
@@ -1000,6 +1033,7 @@ host. They do not verify that macOS enforces the profile."
   (test-direct-timeout-descendant-cleanup)
   (test-native-cleanup-condition-contract)
   (test-cleanup-thread-creation-fallback)
+  (test-cleanup-owner-proofs)
   (test-cleanup-probe-failure)
   (test-unfinished-capture-ownership)
   (test-interrupted-execution-cleanup)
