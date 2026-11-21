@@ -7,12 +7,22 @@ source_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$source_root/build"
 
 compiler=${CC:-cc}
+static=0
+case "${1:-}" in
+  '') ;;
+  --static) static=1; shift ;;
+  *) printf 'Usage: %s [--static]\n' "$0" >&2; exit 2 ;;
+esac
+if (( $# )); then
+  printf 'Usage: %s [--static]\n' "$0" >&2
+  exit 2
+fi
 compile_flags=(-std=c11 -O2 -Wall -Wextra -Werror -pedantic)
 compile_helper () {
   local source_path=$1
   local target_path=$2
 
-  if [[ ${AUTOLITH_BUILD_STATIC_NATIVE:-} == 1 ]]; then
+  if (( static )); then
     "$compiler" "${compile_flags[@]}" -static -no-pie \
       "$source_path" -o "$target_path"
   else

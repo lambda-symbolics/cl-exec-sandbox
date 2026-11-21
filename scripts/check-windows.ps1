@@ -14,7 +14,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare private test directory.' }
   $repository = Join-Path $root 'source'
   New-Item -ItemType Directory -Path $repository | Out-Null
-  foreach ($entry in 'source','tests','build','cl-exec-sandbox.asd') {
+  foreach ($entry in 'source','tests','scripts','build','cl-exec-sandbox.asd') {
     Copy-Item -Recurse -LiteralPath (Join-Path $source $entry) -Destination $repository
   }
   Copy-Item -Recurse -LiteralPath $RuntimeDirectory -Destination (Join-Path $root 'runtime')
@@ -33,7 +33,12 @@ $env:APPDATA = Join-Path $PSScriptRoot 'AppData\Roaming'
 New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 $env:SBCL_HOME = Join-Path $PSScriptRoot 'runtime'
 Set-Location (Join-Path $PSScriptRoot 'source')
-& (Join-Path $env:SBCL_HOME 'sbcl.exe') --noinform --non-interactive --eval '(require :asdf)' --eval '(asdf:load-asd (truename "cl-exec-sandbox.asd"))' --eval '(asdf:test-system :cl-exec-sandbox/windows-tests)' > (Join-Path $PSScriptRoot 'output.log') 2>&1
+$log = Join-Path $PSScriptRoot 'output.log'
+& (Join-Path (Get-Location) 'scripts\check-windows-bundle.ps1') -Root (Join-Path $PSScriptRoot 'bundle-fixture') > $log 2>&1
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+. (Join-Path (Get-Location) 'scripts\windows-bundle.ps1')
+$env:CL_EXEC_SANDBOX_WINDOWS_HELPER = Install-ClExecSandboxBundle (Join-Path (Get-Location) 'build') (Join-Path $PSScriptRoot 'private\sandbox')
+& (Join-Path $env:SBCL_HOME 'sbcl.exe') --noinform --non-interactive --eval '(require :asdf)' --eval '(asdf:load-asd (truename "cl-exec-sandbox.asd"))' --eval '(asdf:test-system :cl-exec-sandbox/windows-tests)' >> $log 2>&1
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $script -Encoding utf8
   $credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$name", $password)
