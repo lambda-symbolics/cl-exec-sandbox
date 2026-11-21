@@ -992,6 +992,58 @@ host. They do not verify that macOS enforces the profile."
             (delete-file (sandbox-capture-path capture)))))))
   nil)
 
+(defun test-filtered-capability-diagnostics ()
+  "Classify host prerequisites and scopes without launching platform backends."
+  (dolist (row '((:linux :isolated nil nil nil :bubblewrap :missing-bubblewrap nil)
+                 (:linux :isolated t nil nil :bubblewrap :missing-native-helper nil)
+                 (:linux :isolated t t nil :bubblewrap :available :policy-rules)
+                 (:linux :proxy-only t nil nil :bubblewrap :missing-native-helper nil)
+                 (:linux :enabled t nil nil :bubblewrap :available :policy-rules)
+                 (:macos :isolated nil nil nil :seatbelt :missing-seatbelt nil)
+                 (:macos :isolated t nil nil :seatbelt :available :policy-rules)
+                 (:macos :proxy-only t nil nil :seatbelt :unsupported-network nil)
+                 (:windows :isolated nil nil nil :appcontainer :missing-windows-helper nil)
+                 (:windows :isolated t nil nil :appcontainer :missing-windows-compatibility-libraries nil)
+                 (:windows :isolated t nil t :appcontainer :available :explicit-local-paths)
+                 (:windows :enabled t nil t :appcontainer :unsupported-network nil)
+                 (:unknown :isolated nil nil nil nil :unsupported-host nil)))
+    (destructuring-bind (platform network launcher helper libraries-p backend reason filesystem) row
+      (let ((report (cl-exec-sandbox::backend--filtered-diagnostics platform network
+                                                                   :launcher                  launcher
+                                                                   :helper                    helper
+                                                                   :compatibility-libraries-p libraries-p)))
+        (test-assert (and (typep report 'cl-exec-sandbox:sandbox-capability)
+                          (eq backend (cl-exec-sandbox:sandbox-capability-backend report))
+                          (eq reason (cl-exec-sandbox:sandbox-capability-reason report))
+                          (eq filesystem (cl-exec-sandbox:sandbox-capability-filesystem-scope report))
+                          (eq (not (null filesystem)) (cl-exec-sandbox:sandbox-capability-available-p report))
+                          (eq (and filesystem network) (cl-exec-sandbox:sandbox-capability-network-scope report))
+                          (eq (and filesystem (eq platform ':linux))
+                              (cl-exec-sandbox:sandbox-capability-process-namespace-p report)))
+                     "typed capability reports distinguish missing prerequisites and scope"))))
+  (let* ((glob    (cl-exec-sandbox:make-filesystem-rule :kind ':glob :path "*.secret" :access ':deny))
+         (policy  (cl-exec-sandbox:make-sandbox-policy
+                   :network             ':isolated
+                   :mount-proc-p        nil
+                   :isolate-processes-p nil
+                   :filesystem-rules    (list glob)))
+         (windows (cl-exec-sandbox::backend--filtered-diagnostics ':windows ':isolated
+                                                                  :launcher t :policy policy))
+         (linux   (cl-exec-sandbox::backend--filtered-diagnostics ':linux ':isolated
+                                                                  :launcher t :helper t :policy policy))
+         (scanned (cl-exec-sandbox::backend--filtered-diagnostics ':linux ':isolated
+                                                                  :launcher t :helper t :glob-scanner t :policy policy)))
+    (test-assert (eq ':filesystem-deny-globs (cl-exec-sandbox:sandbox-capability-reason windows))
+                 "Windows reports an unsupported resource independently of helper availability")
+    (test-assert (eq ':missing-glob-scanner (cl-exec-sandbox:sandbox-capability-reason linux))
+                 "Linux reports the missing scanner when a policy requests deny globs")
+    (test-assert (and (cl-exec-sandbox:sandbox-capability-available-p scanned)
+                      (cl-exec-sandbox:sandbox-capability-deny-globs-p scanned))
+                 "A discovered glob scanner provides deny-glob support"))
+  (test-assert (typep (cl-exec-sandbox:sandbox-filtered-capability) 'cl-exec-sandbox:sandbox-capability)
+               "public host discovery returns the typed capability")
+  nil)
+
 (defun test-cleanup-owner-proofs ()
   "Retry an unsuccessful native worker and require explicit reader acknowledgment."
   (let* ((starts 0)
@@ -1025,6 +1077,7 @@ host. They do not verify that macOS enforces the profile."
   (setf *test-count* 0)
   (test-executable-file-detection)
   (test-policy-validation)
+  (test-filtered-capability-diagnostics)
   (test-windows-local-paths)
   (test-seatbelt-profile-translation)
   (test-external-execution-context)

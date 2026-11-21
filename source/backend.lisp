@@ -47,6 +47,101 @@
   "Return true when the host reports CAPABILITY in SANDBOX-CAPABILITIES."
   (not (null (getf (sandbox-capabilities) capability))))
 
+(defstruct (sandbox-capability (:constructor backend--make-capability) (:copier nil))
+  "The discovered backend and limits for a filtered run, not a native launch proof."
+  (backend nil :type (member nil :bubblewrap :seatbelt :appcontainer) :read-only t)
+  (available-p nil :type boolean :read-only t)
+  (reason ':unsupported-host :type keyword :read-only t)
+  (filesystem-scope nil :type (member nil :policy-rules :explicit-local-paths) :read-only t)
+  (network-scope nil :type (member nil :enabled :isolated :proxy-only) :read-only t)
+  (process-namespace-p nil :type boolean :read-only t)
+  (deny-globs-p nil :type boolean :read-only t))
+
+(defun backend--filtered-diagnostics
+    (platform network &key launcher helper glob-scanner compatibility-libraries-p policy)
+  "Describe static prerequisites and scope from already discovered host inputs."
+  (let* ((backend (case platform
+                    (:linux
+                     :bubblewrap)
+                    (:macos
+                     :seatbelt)
+                    (:windows
+                     :appcontainer)))
+         (reason  (cond
+                    ((null backend)
+                     :unsupported-host)
+                    ((and policy (not (eq (sandbox-policy-filesystem-kind policy) ':restricted)))
+                     :not-filtered)
+                    ((and (eq platform ':macos) (eq network ':proxy-only))
+                     :unsupported-network)
+                    ((and (eq platform ':windows) (not (eq network ':isolated)))
+                     :unsupported-network)
+                    ((and policy (eq platform ':windows))
+                     (handler-case (progn (windows--validate-policy policy) nil)
+                       (sandbox-unavailable (condition)
+                         (sandbox-unavailable-capability condition)))))))
+    (setf reason
+          (or reason
+              (cond
+                ((not launcher)
+                 (ecase platform
+                   (:linux
+                    :missing-bubblewrap)
+                   (:macos
+                    :missing-seatbelt)
+                   (:windows
+                    :missing-windows-helper)))
+                ((and (eq platform ':linux) (not (eq network ':enabled)) (not helper))
+                 :missing-native-helper)
+                ((and (eq platform ':windows) (not compatibility-libraries-p))
+                 :missing-windows-compatibility-libraries)
+                ((and policy (not glob-scanner)
+                      (find ':glob (sandbox-policy-filesystem-rules policy) :key #'filesystem-rule-kind))
+                 :missing-glob-scanner)
+                (t
+                 :available))))
+    (let ((available-p (eq reason ':available)))
+      (backend--make-capability
+       :backend             (unless (eq reason ':not-filtered) backend)
+       :available-p         available-p
+       :reason              reason
+       :filesystem-scope    (when available-p (if (eq platform ':windows) ':explicit-local-paths ':policy-rules))
+       :network-scope       (when available-p network)
+       :process-namespace-p (and available-p (eq platform ':linux))
+       :deny-globs-p        (and available-p (not (null glob-scanner)))))))
+
+(defun sandbox-filtered-capability (&key (network :isolated network-p) policy)
+  "Describe filtered backend discovery for NETWORK or the supplied POLICY.
+Availability means the required host programs and companion libraries were found
+and the requested network mode is supported. The process and glob flags describe backend support,
+not the settings of an individual run. Scopes are reported only when available.
+Policy paths are not resolved or authorized, and no native launch is attempted."
+  (when policy (check-type policy sandbox-policy))
+  (when (and policy network-p (not (eq network (sandbox-policy-network policy))))
+    (error 'sandbox-policy-error :message "NETWORK disagrees with the supplied POLICY."))
+  (when policy (setf network (sandbox-policy-network policy)))
+  (check-type network (member :enabled :isolated :proxy-only))
+  (cond ((member ':linux *features*)
+         (backend--filtered-diagnostics ':linux network
+                                        :launcher     (linux--find-bwrap)
+                                        :helper       (unless (eq network ':enabled) (linux--find-helper))
+                                        :glob-scanner (rules--find-rg)
+                                        :policy       policy))
+        ((member ':darwin *features*)
+         (backend--filtered-diagnostics ':macos network
+                                        :launcher     (macos--find-sandbox-exec)
+                                        :glob-scanner (rules--find-rg)
+                                        :policy       policy))
+        ((member ':win32 *features*)
+         (let ((helper (windows--find-helper)))
+           (backend--filtered-diagnostics ':windows network
+                                          :launcher                  helper
+                                          :compatibility-libraries-p (and helper (every #'uiop:file-exists-p
+                                                                                       (windows--compatibility-libraries helper)))
+                                          :policy                    policy)))
+        (t
+         (backend--filtered-diagnostics ':unknown network :policy policy))))
+
 
 ;;;; -- Plan Dispatch --
 

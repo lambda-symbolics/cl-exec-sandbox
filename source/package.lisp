@@ -48,6 +48,15 @@ Windows.")
    #:external-sandbox-policy
    #:sandbox-capabilities
    #:sandbox-supported-p
+   #:sandbox-filtered-capability
+   #:sandbox-capability
+   #:sandbox-capability-backend
+   #:sandbox-capability-available-p
+   #:sandbox-capability-reason
+   #:sandbox-capability-filesystem-scope
+   #:sandbox-capability-network-scope
+   #:sandbox-capability-process-namespace-p
+   #:sandbox-capability-deny-globs-p
    #:sandbox-plan
    #:sandbox-plan-program
    #:sandbox-plan-arguments
