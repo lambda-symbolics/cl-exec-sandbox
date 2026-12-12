@@ -94,7 +94,7 @@
   "Test an enforced per-stream disk maximum while all excess bytes are drained."
   (let ((root (tests--temporary-root)))
     (unwind-protect
-         (dolist (limit '(0 5 10000))
+         (dolist (limit '(0 5 8192 8193 10000))
            (let* ((result   (run-sandboxed "/bin/sh"
                                           '("-c" "i=0; while [ $i -lt 1000 ]; do printf 0123456789; printf abcdefghij >&2; i=$((i+1)); done")
                                           :policy (unrestricted-sandbox-policy)
@@ -201,6 +201,8 @@
                           "held pipes have bounded reader shutdown")
              (test-assert (eq (sandbox-capture-status capture) ':interrupted)
                           "held-pipe capture is explicitly incomplete")
+             (test-assert (= (sandbox-capture-observed-byte-count capture) 9)
+                          "count a short write before interrupted pipe shutdown")
              (test-assert (string= (sandbox-result-output result) "beginning")
                           "held-pipe shutdown flushes pending bytes")))
       (if previous

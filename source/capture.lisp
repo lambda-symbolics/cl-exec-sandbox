@@ -45,6 +45,30 @@
   (write-sequence buffer stream :end count)
   (finish-output stream))
 
+(defun capture--read-chunk (stream buffer start)
+  "Read up to the remaining capacity of BUFFER, returning zero at EOF.
+STREAM is a fresh, exclusively owned pipe. READ-SEQUENCE could wait for a
+full buffer and lose a short final write when reader shutdown interrupts it."
+  #-win32
+  (let ((fd (sb-sys:fd-stream-fd stream)))
+    (loop
+      (handler-case
+          (sb-sys:with-pinned-objects (buffer)
+            (return (sb-posix:read fd (sb-sys:sap+ (sb-sys:vector-sap buffer) start)
+                                   (- (length buffer) start))))
+        (sb-posix:syscall-error (condition)
+          (let ((errno (sb-posix:syscall-errno condition)))
+            (cond
+              ((= errno sb-posix:eagain)
+               (sb-sys:wait-until-fd-usable fd :input))
+              ((/= errno sb-posix:eintr)
+               (error condition))))))))
+  #+win32
+  (let ((byte (read-byte stream nil nil)))
+    (if byte
+        (progn (setf (aref buffer start) byte) 1)
+        0)))
+
 (defun capture--drain (stream capture limit)
   "Drain STREAM in fixed buffers, preserving pending bytes even on interruption."
   (let ((buffer      (make-array 8192 :element-type '(unsigned-byte 8)))
@@ -76,12 +100,11 @@
                                              :element-type '(unsigned-byte 8)))
                    (error ()
                      (setf (sandbox-capture-status capture) ':write-error)))
-                 (loop for byte = (read-byte stream nil nil)
-                       while byte
+                 (loop for size = (capture--read-chunk stream buffer count)
+                       while (plusp size)
                        do (sb-sys:without-interrupts
-                            (setf (aref buffer count) byte)
-                            (incf count)
-                            (incf (sandbox-capture-observed-byte-count capture))
+                            (incf count size)
+                            (incf (sandbox-capture-observed-byte-count capture) size)
                             (when (= count (length buffer)) (flush-buffer))))
                  (when (eq (sandbox-capture-status capture) ':interrupted)
                    (setf (sandbox-capture-status capture) ':complete)))
