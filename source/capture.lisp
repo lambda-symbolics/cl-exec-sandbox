@@ -159,9 +159,14 @@ full buffer and lose a short final write when reader shutdown interrupts it."
       (read-sequence tail stream)
       (values head tail (- size head-size tail-size)))))
 
+(defun capture--decode-prefix (octets end)
+  "Decode the initialized prefix of OCTETS without copying the input buffer."
+  (sb-ext:octets-to-string octets :end end
+                           :external-format '(:utf-8 :replacement #\Replacement_Character)))
+
 (defun decode-capture-bytes (octets)
   "Decode raw OCTETS as UTF-8, replacing malformed sequences only for display."
-  (sb-ext:octets-to-string octets :external-format '(:utf-8 :replacement #\Replacement_Character)))
+  (capture--decode-prefix octets (length octets)))
 
 (defun capture--read-prefix (capture limit)
   "Return a tolerant text prefix and a separate inline truncation flag."
@@ -173,6 +178,7 @@ full buffer and lose a short final write when reader shutdown interrupts it."
            (count      (if limit (min size (* 4 (1+ limit))) size))
            (bytes      (make-array count :element-type '(unsigned-byte 8)))
            (read-count (read-sequence bytes stream))
-           (text       (decode-capture-bytes (subseq bytes 0 read-count))))
-      (values (if limit (subseq text 0 (min limit (length text))) text)
-              (or (< read-count size) (and limit (> (length text) limit)))))))
+           (text       (capture--decode-prefix bytes read-count))
+           (trim-p     (and limit (> (length text) limit))))
+      (values (if trim-p (subseq text 0 limit) text)
+              (or (< read-count size) trim-p)))))

@@ -49,6 +49,13 @@
                (test-assert (= omitted (- (length bytes) 36)) "sampling reports omissions"))
              (test-assert (find #\Replacement_Character (decode-capture-bytes bytes))
                           "invalid UTF-8 renders replacement characters without changing raw bytes")
+             (multiple-value-bind (text truncated-p)
+                 (cl-exec-sandbox::capture--read-prefix capture nil)
+               (test-assert (and (not truncated-p) (string= text (decode-capture-bytes bytes)))
+                            "unlimited rendering preserves malformed byte replacements"))
+             (test-assert (string= (cl-exec-sandbox::capture--decode-prefix bytes 129)
+                                   (decode-capture-bytes (subseq bytes 0 129)))
+                          "a short read excludes the rest of the buffer")
              #-win32
              (test-assert (= #o600 (logand #o777 (sb-posix:stat-mode
                                                   (sb-posix:stat (namestring
