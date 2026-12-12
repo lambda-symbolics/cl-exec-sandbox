@@ -412,14 +412,14 @@ host. They do not verify that macOS enforces the profile."
   (let* ((root (tests--temporary-root))
          (result
            (run-sandboxed
-            "/bin/sh" '("-c" "printf '%s|%s' \"$PWD\" \"$VALUE\"")
+            "/bin/sh" '("-c" "printf '%s|%s|%s' \"$PWD\" \"$VALUE\" \"$Value\"")
             :policy            (external-sandbox-policy)
             :working-directory root
-            :environment       '("VALUE=present"))))
+            :environment       '("VALUE=present" "Value=case=sensitive"))))
     (unwind-protect
          (test-assert
           (string= (sandbox-result-output result)
-                   (format nil "~A|present"
+                   (format nil "~A|present|case=sensitive"
                            (string-right-trim
                             "/"
                             (uiop:native-namestring root))))

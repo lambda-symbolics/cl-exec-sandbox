@@ -72,15 +72,6 @@
     (error () nil))
   nil)
 
-(defun execute--environment-entry->cons (entry)
-  "Convert one KEY=VALUE environment ENTRY to UIOP's portable cons form."
-  (let ((separator (position #\= entry)))
-    (unless separator
-      (error 'sandbox-policy-error
-             :message (format nil "Malformed environment entry: ~S" entry)))
-    (cons (intern (string-upcase (subseq entry 0 separator)) :keyword)
-          (subseq entry (1+ separator)))))
-
 (defun execute--launch-plan
     (plan &key input output-path error-path merge-output-p ownership-function)
   "Launch PLAN and publish its process through OWNERSHIP-FUNCTION."
@@ -92,11 +83,14 @@
                 :element-type        '(unsigned-byte 8)
                 :ignore-error-status t)))
     (when (sandbox-plan-environment-provided-p plan)
-      (setf arguments
-            (append arguments
-                    (list :env
-                          (mapcar #'execute--environment-entry->cons
-                                  (sandbox-plan-environment plan))))))
+      ;; SBCL's :ENV requires keyword keys. :ENVIRONMENT accepts the plan's
+      ;; KEY=VALUE strings directly, including case-sensitive POSIX names.
+      (let ((environment (sandbox-plan-environment plan)))
+        (dolist (entry environment)
+          (unless (position #\= entry)
+            (error 'sandbox-policy-error
+                   :message (format nil "Malformed environment entry: ~S" entry))))
+        (setf arguments (list* :environment environment arguments))))
     (flet ((launch ()
              (apply #'uiop:launch-program
                     (cons (uiop:native-namestring
