@@ -28,6 +28,9 @@ for filesystem and namespace isolation, plus a private helper for
 =no_new_privs=, seccomp, and managed proxy routing. The helper lives beside
 the Lisp sources.
 
+Run =scripts/build-helper= to build the POSIX helpers, or pass =--static= for
+static executables. The script owns the source inventory and compiler flags.
+
 * macOS backend
 
 The macOS backend runs commands under Seatbelt through =/usr/bin/sandbox-exec=,
@@ -65,6 +68,19 @@ Ship these four adjacent files from =build/= beside the Lisp sources:
 Alternatively, set =CL_EXEC_SANDBOX_WINDOWS_HELPER= to the executable's absolute
 path outside writable scopes, with the other three files beside it. Pass
 =-OutputDirectory= to build into a new destination directory.
+
+For installation before ASDF is available, dot-source =scripts/windows-bundle.ps1=.
+Use =Install-ClExecSandboxBundle SOURCE ROOT= to publish a private, content-addressed
+bundle and =Get-ClExecSandboxSelection ROOT= to validate and resolve its selected
+executable. =BuildInstall-ClExecSandboxBundle BUILDER ROOT= builds in a fresh private
+temporary directory before installation. The command-line equivalent is
+=scripts/install-windows-bundle.ps1 -Action BuildInstall -Builder PATH -Root ROOT=;
+other actions are =Install=, =Resolve=, and =Validate= (an explicit helper path).
+
+Choose an absolute install root outside the sandbox's writable scopes. Applications
+may copy =windows-bundle.ps1= beside their launcher to resolve bundles without ASDF.
+The helper rejects reparse ancestors, hashes all four bundle members, retains old
+generations, and retries transient native sharing failures during publication.
 
 For native program compatibility, the helper injects an architecture-matching
 Detours client before resuming the command and its documented Win32 process
@@ -109,8 +125,9 @@ crash-recovery journal. When launching a plan yourself, call
 =sandbox-plan-cleanup= after terminating and waiting for its helper.
 
 Run =(asdf:test-system :cl-exec-sandbox/windows-tests)= after compiling
-=tests/windows-child.c= to =build/windows-child.exe=. CI runs these enforcement
-tests under a disposable non-administrator account.
+=tests/windows-child.c= to =build/windows-child.exe=. =scripts/check-windows.ps1=
+runs bundle validation/publication fixtures and these raw enforcement tests under
+a disposable non-administrator account, using a privately installed bundle.
 
 * Example
 

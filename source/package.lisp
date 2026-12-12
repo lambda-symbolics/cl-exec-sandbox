@@ -13,12 +13,17 @@ Windows.")
    #:sandbox-execution-error-command
    #:sandbox-execution-error-result
    #:sandbox-process-cleanup-error
+   #:sandbox-process-cleanup-error-owner
+   #:sandbox-cleanup-owner
+   #:sandbox-cleanup-poll
+   #:sandbox-cleanup-wait
+   #:sandbox-cleanup-status
    #:sandbox-process-cleanup-error-process
    #:sandbox-process-cleanup-error-alive-p
    #:sandbox-process-cleanup-error-termination-timeout
    #:sandbox-process-cleanup-error-cleanup-thread
-     #:sandbox-process-cleanup-error-cleanup-retry
-     #:sandbox-process-cleanup-error-cleanup-readers
+   #:sandbox-process-cleanup-error-cleanup-retry
+   #:sandbox-process-cleanup-error-cleanup-readers
    #:sandbox-process-cleanup-error-cleanup-errors
    #:filesystem-rule
    #:make-filesystem-rule
@@ -43,6 +48,15 @@ Windows.")
    #:external-sandbox-policy
    #:sandbox-capabilities
    #:sandbox-supported-p
+   #:sandbox-filtered-capability
+   #:sandbox-capability
+   #:sandbox-capability-backend
+   #:sandbox-capability-available-p
+   #:sandbox-capability-reason
+   #:sandbox-capability-filesystem-scope
+   #:sandbox-capability-network-scope
+   #:sandbox-capability-process-namespace-p
+   #:sandbox-capability-deny-globs-p
    #:sandbox-plan
    #:sandbox-plan-program
    #:sandbox-plan-arguments
