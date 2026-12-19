@@ -162,14 +162,21 @@ host. They do not verify that macOS enforces the profile."
                        (tests--seatbelt-profile
                         (read-only-sandbox-policy :network :enabled)))
                "an enabled policy allows networking")
-  (test-assert
-   (handler-case
-       (progn (tests--seatbelt-profile
-               (read-only-sandbox-policy :network :proxy-only))
-              nil)
-     (sandbox-unavailable (condition)
-       (eq (sandbox-unavailable-capability condition) :network-proxy-only)))
-   "Seatbelt reports that it cannot enforce a proxy-only network")
+  (let ((proxy-profile
+          (cl-exec-sandbox::macos--seatbelt-profile
+           (read-only-sandbox-policy :network :proxy-only)
+           (uiop:getcwd)
+           :environment '("HTTP_PROXY=http://127.0.0.1:8080"
+                          "HTTPS_PROXY=http://localhost:8443"
+                          "ALL_PROXY=http://example.com:9999"))))
+    (test-assert (search "(deny network*)" proxy-profile)
+                 "a proxy-only Seatbelt profile denies general networking")
+    (test-assert (search "(allow network-outbound (remote ip \"localhost:8080\"))" proxy-profile)
+                 "a proxy-only Seatbelt profile allows the configured IPv4 loopback proxy port")
+    (test-assert (search "(allow network-outbound (remote ip \"localhost:8443\"))" proxy-profile)
+                 "a proxy-only Seatbelt profile allows the configured localhost proxy port")
+    (test-assert (not (search "9999" proxy-profile))
+                 "a proxy-only Seatbelt profile ignores non-loopback proxy ports"))
   (test-assert (search "(allow file-read* file-write* (subpath \"/\"))"
                        (tests--seatbelt-profile
                         (unrestricted-sandbox-policy :network :isolated)))
@@ -793,6 +800,23 @@ host. They do not verify that macOS enforces the profile."
                                 (sandbox-result-error-output result)))
            (test-assert (string= (sandbox-result-output result) "pong")
                         "managed proxy bridge carries bidirectional bytes"))
+         (multiple-value-bind (other-server other-thread other-port)
+             (tests--start-proxy-server)
+           (unwind-protect
+                (let ((denied
+                        (run-sandboxed
+                         "/bin/bash"
+                         (list "-c"
+                               (format nil "exec 3<>/dev/tcp/127.0.0.1/~D" other-port))
+                         :policy      (read-only-sandbox-policy :network :proxy-only)
+                         :environment (list (format nil "HTTP_PROXY=http://127.0.0.1:~D" port))
+                         :timeout     3)))
+                  (test-assert (not (zerop (sandbox-result-exit-code denied)))
+                               "proxy-only blocks connections to ungranted loopback ports"))
+             (sb-bsd-sockets:socket-close other-server)
+             (when (sb-thread:thread-alive-p other-thread)
+               (sb-thread:terminate-thread other-thread))
+             (sb-thread:join-thread other-thread :default nil)))
       (sb-bsd-sockets:socket-close server)
       (when (sb-thread:thread-alive-p thread)
         (sb-thread:terminate-thread thread))
@@ -1001,7 +1025,7 @@ host. They do not verify that macOS enforces the profile."
                  (:linux :enabled t nil nil :bubblewrap :available :policy-rules)
                  (:macos :isolated nil nil nil :seatbelt :missing-seatbelt nil)
                  (:macos :isolated t nil nil :seatbelt :available :policy-rules)
-                 (:macos :proxy-only t nil nil :seatbelt :unsupported-network nil)
+                 (:macos :proxy-only t nil nil :seatbelt :available :policy-rules)
                  (:windows :isolated nil nil nil :appcontainer :missing-windows-helper nil)
                  (:windows :isolated t nil nil :appcontainer :missing-windows-compatibility-libraries nil)
                  (:windows :isolated t nil t :appcontainer :available :explicit-local-paths)
@@ -1106,7 +1130,10 @@ host. They do not verify that macOS enforces the profile."
     (test-output-capture-limits)
     (test-isolated-network-seccomp)
     (test-managed-proxy-network))
-  #+darwin (test-seatbelt-override)
+  #+darwin
+  (progn
+    (test-seatbelt-override)
+    (test-managed-proxy-network))
   #-linux (format t "~&Skipped 12 Linux-only enforcement cases on ~A.~%" (software-type))
   (format t "~&~D cl-exec-sandbox tests passed.~%" *test-count*)
   t)
