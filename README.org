@@ -42,7 +42,7 @@ rule naming a single file becomes a =literal= filter.
 
 On macOS:
 
-- =:enabled= and =:isolated= networking work
+- =:enabled=, =:isolated=, and =:proxy-only= (loopback proxy ports) networking work
 - =sandbox-capabilities= reports =:process-namespaces= as false
 - process separation is an accidental-damage boundary
 

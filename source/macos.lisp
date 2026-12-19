@@ -93,9 +93,74 @@ case for protected metadata directories."
        (list (format nil "(deny file-read* file-write* ~A)" filter))))))
 
 
+;;;; -- Proxy Ports --
+
+(defparameter +macos-proxy-environment-keys+
+  '("HTTP_PROXY" "HTTPS_PROXY" "ALL_PROXY" "FTP_PROXY"
+    "YARN_HTTP_PROXY" "YARN_HTTPS_PROXY" "NPM_CONFIG_HTTP_PROXY"
+    "NPM_CONFIG_HTTPS_PROXY" "NPM_CONFIG_PROXY" "BUNDLE_HTTP_PROXY"
+    "BUNDLE_HTTPS_PROXY" "PIP_PROXY" "DOCKER_HTTP_PROXY"
+    "DOCKER_HTTPS_PROXY" "http_proxy" "https_proxy" "all_proxy"
+    "ftp_proxy" "yarn_http_proxy" "yarn_https_proxy"
+    "npm_config_http_proxy" "npm_config_https_proxy" "npm_config_proxy"
+    "bundle_http_proxy" "bundle_https_proxy" "pip_proxy"
+    "docker_http_proxy" "docker_https_proxy")
+  "Environment variable names inspected for loopback proxy URLs.")
+
+(defun macos--parse-loopback-proxy-port (value)
+  "Return the integer port from loopback proxy URL VALUE, or NIL."
+  (when (and (stringp value) (plusp (length value)))
+    (let* ((scheme-end (search "://" value))
+           (authority  (if scheme-end
+                           (subseq value (+ scheme-end 3))
+                           value))
+           (path-start (position-if (lambda (ch) (member ch '(#\/ #\? #\#))) authority))
+           (authority  (if path-start (subseq authority 0 path-start) authority))
+           (at-pos     (position #\@ authority :from-end t))
+           (host-port  (if at-pos (subseq authority (1+ at-pos)) authority)))
+      (when (plusp (length host-port))
+        (multiple-value-bind (host port-text)
+            (if (char= (char host-port 0) #\[)
+                (let ((close-pos (position #\] host-port)))
+                  (when (and close-pos
+                             (< (1+ close-pos) (length host-port))
+                             (char= (char host-port (1+ close-pos)) #\:))
+                    (values (subseq host-port 0 (1+ close-pos))
+                            (subseq host-port (+ close-pos 2)))))
+                (let ((colon-pos (position #\: host-port :from-end t)))
+                  (when colon-pos
+                    (values (subseq host-port 0 colon-pos)
+                            (subseq host-port (1+ colon-pos))))))
+          (when (and host port-text (plusp (length port-text))
+                     (every #'digit-char-p port-text)
+                     (or (string= host "127.0.0.1")
+                         (string-equal host "localhost")
+                         (string= host "[::1]")))
+            (let ((port (parse-integer port-text)))
+              (when (<= 1 port 65535)
+                port))))))))
+
+(defun macos--proxy-ports (environment clear-environment-p)
+  "Return sorted unique loopback proxy ports declared in the effective environment."
+  (let ((ports nil))
+    (if (or environment clear-environment-p)
+        (dolist (entry environment)
+          (let ((separator (position #\= entry)))
+            (when separator
+              (let ((key (subseq entry 0 separator)))
+                (when (member key +macos-proxy-environment-keys+ :test #'string=)
+                  (let ((port (macos--parse-loopback-proxy-port
+                               (subseq entry (1+ separator)))))
+                    (when port (pushnew port ports))))))))
+        (dolist (key +macos-proxy-environment-keys+)
+          (let ((port (macos--parse-loopback-proxy-port (uiop:getenv key))))
+            (when port (pushnew port ports)))))
+    (sort ports #'<)))
+
+
 ;;;; -- Seatbelt Profile --
 
-(defun macos--seatbelt-profile (policy cwd)
+(defun macos--seatbelt-profile (policy cwd &key environment clear-environment-p)
   "Translate POLICY into a macOS Seatbelt profile for a command run in CWD.
 
 The profile denies every operation by default, grants the operations a command
@@ -104,14 +169,13 @@ broadest to the most specific so that Seatbelt's last-match-wins resolution
 reproduces the policy. Whole-root rules are emitted before device access so a
 read-only root cannot revoke it.
 
+For :PROXY-ONLY networking, Seatbelt denies all network operations and allows
+outbound loopback connections only to the proxy ports declared in ENVIRONMENT.
+
 Seatbelt provides no user, process, IPC, UTS, or PID namespace, so
 SANDBOX-POLICY-ISOLATE-PROCESSES-P and SANDBOX-POLICY-MOUNT-PROC-P are not
 enforced by this backend. SANDBOX-CAPABILITIES reports that absence, and a
 policy requesting them is translated without them rather than rejected."
-  (when (eq (sandbox-policy-network policy) :proxy-only)
-    (error 'sandbox-unavailable
-           :message    "Seatbelt cannot enforce a proxy-only network policy."
-           :capability :network-proxy-only))
   (let ((rules (rules--resolve-rules policy cwd)))
     (with-output-to-string (stream)
       (format stream "(version 1)~%(deny default)~%")
@@ -124,12 +188,15 @@ policy requesting them is translated without them rather than rejected."
       (dolist (rule (remove-if #'macos--root-rule-p rules))
         (dolist (operation (macos--rule-operations rule))
           (format stream "~A~%" operation)))
-      (format stream "(~A network*)~%"
-              (ecase (sandbox-policy-network policy)
-                (:enabled
-                 "allow")
-                (:isolated
-                 "deny"))))))
+      (ecase (sandbox-policy-network policy)
+        (:enabled
+         (format stream "(allow network*)~%"))
+        (:isolated
+         (format stream "(deny network*)~%"))
+        (:proxy-only
+         (format stream "(deny network*)~%")
+         (dolist (port (macos--proxy-ports environment clear-environment-p))
+           (format stream "(allow network-outbound (remote ip \"localhost:~D\"))~%" port)))))))
 
 
 ;;;; -- Seatbelt Plan --
@@ -148,7 +215,10 @@ created and the plan carries no cleanup obligations."
     (make-instance 'sandbox-plan
                    :program           sandbox-exec
                    :arguments         (append (list "-p"
-                                                    (macos--seatbelt-profile policy cwd)
+                                                    (macos--seatbelt-profile
+                                                     policy cwd
+                                                     :environment         environment
+                                                     :clear-environment-p clear-environment-p)
                                                     (uiop:native-namestring program))
                                               arguments)
                    :environment       environment

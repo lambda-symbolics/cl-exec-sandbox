@@ -1,7 +1,7 @@
 (asdf:defsystem #:cl-exec-sandbox
   :description "Policy-driven external process sandboxing for Common Lisp."
   :author      "Lukáš Hozda"
-  :license     "ISC"
+  :license     "COLL-Attribution"
   :version     "0.1.0"
   :serial      t
   :encoding    :utf-8

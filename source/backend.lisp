@@ -40,7 +40,8 @@
           :network-enabled            (not (null (or bwrap seatbelt)))
           :network-isolated           (or (and (not (null bwrap)) (not (null helper)))
                                           (not (null seatbelt)) (not (null appcontainer)))
-          :network-proxy-only         (and (not (null bwrap)) (not (null helper)))
+          :network-proxy-only         (or (and (not (null bwrap)) (not (null helper)))
+                                          (not (null seatbelt)))
           :seccomp                    (not (null helper)))))
 
 (defun sandbox-supported-p (&optional (capability :available-p))
@@ -72,8 +73,6 @@
                      :unsupported-host)
                     ((and policy (not (eq (sandbox-policy-filesystem-kind policy) ':restricted)))
                      :not-filtered)
-                    ((and (eq platform ':macos) (eq network ':proxy-only))
-                     :unsupported-network)
                     ((and (eq platform ':windows) (not (eq network ':isolated)))
                      :unsupported-network)
                     ((and policy (eq platform ':windows))
