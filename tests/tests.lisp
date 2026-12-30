@@ -735,6 +735,40 @@ host. They do not verify that macOS enforces the profile."
      "negative output limits are rejected"))
   nil)
 
+#+freebsd
+(defun test-freebsd-network ()
+  "Test that an enabled inner launch cannot reopen isolated TCP or Unix sockets."
+  (let* ((root   (tests--temporary-root))
+         (name   (uiop:native-namestring (merge-pathnames "socket" root)))
+         (inet   (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp))
+         (local  (make-instance 'sb-bsd-sockets:local-socket :type :stream))
+         (helper (cl-exec-sandbox::posix--find-process-group-helper)))
+    (unwind-protect
+         (progn
+           (sb-bsd-sockets:socket-bind inet #(127 0 0 1) 0)
+           (sb-bsd-sockets:socket-bind local name)
+           (dolist (listener (list inet local))
+             (sb-bsd-sockets:socket-listen listener 1)
+             (setf (sb-bsd-sockets:non-blocking-mode listener) t)
+             (let ((args (if (eq listener local)
+                             (list "-U" name)
+                             (list "-n" "127.0.0.1" (write-to-string (nth-value 1 (sb-bsd-sockets:socket-name inet)))))))
+               (dolist (mode '(:isolated :enabled))
+                 (let* ((policy (workspace-write-sandbox-policy :workspace-roots (list root) :network mode))
+                        (result (run-sandboxed helper
+                                               (append '("--freebsd" "enabled" "w/" "--" "/usr/bin/nc" "-z") args)
+                                               :policy policy))
+                        ;; FreeBSD nc exits with 1 even after a successful Unix connection.
+                        (client (sb-bsd-sockets:socket-accept listener)))
+                   (when client (sb-bsd-sockets:socket-close client))
+                   (test-assert (and (member (sandbox-result-exit-code result) '(0 1))
+                                     (eq (not (null client)) (eq mode :enabled)))
+                                (format nil "~A network access after exec: ~S" mode args)))))))
+      (sb-bsd-sockets:socket-close local)
+      (sb-bsd-sockets:socket-close inet)
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  nil)
+
 (defun test-isolated-network-seccomp ()
   "Test restricted networking denies Internet socket creation with seccomp."
   (let ((result
@@ -1026,6 +1060,11 @@ host. They do not verify that macOS enforces the profile."
                  (:macos :isolated nil nil nil :seatbelt :missing-seatbelt nil)
                  (:macos :isolated t nil nil :seatbelt :available :policy-rules)
                  (:macos :proxy-only t nil nil :seatbelt :available :policy-rules)
+                 (:freebsd :isolated nil nil nil :freebsd-mac :missing-native-helper nil)
+                 (:freebsd :isolated t nil nil :freebsd-mac :missing-freebsd-mac nil)
+                 (:freebsd :isolated t t nil :freebsd-mac :available :policy-rules)
+                 (:freebsd :enabled t t nil :freebsd-mac :available :policy-rules)
+                 (:freebsd :proxy-only t t nil :freebsd-mac :unsupported-network nil)
                  (:windows :isolated nil nil nil :appcontainer :missing-windows-helper nil)
                  (:windows :isolated t nil nil :appcontainer :missing-windows-compatibility-libraries nil)
                  (:windows :isolated t nil t :appcontainer :available :explicit-local-paths)
@@ -1116,7 +1155,7 @@ host. They do not verify that macOS enforces the profile."
   (test-interrupted-execution-cleanup)
   (test-interrupted-launch-ownership)
   (run-capture-tests)
-  #+(or linux openbsd)
+  #+(or linux openbsd freebsd)
   (progn
     #+linux
     (test-bwrap-override)
@@ -1129,6 +1168,8 @@ host. They do not verify that macOS enforces the profile."
     (test-timeout)
     (test-merged-output)
     (test-output-capture-limits)
+    #+freebsd
+    (test-freebsd-network)
     #+linux
     (test-isolated-network-seccomp)
     #+linux

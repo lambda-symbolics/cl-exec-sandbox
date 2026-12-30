@@ -15,6 +15,7 @@
                               (:file "rules")
                               (:file "plan")
                               (:file "posix")
+                              (:file "freebsd")
                               (:file "linux")
                               (:file "macos")
                              #+(or linux darwin openbsd) (:file "workspace")

@@ -50,6 +50,7 @@ Windows.")
    #:external-sandbox-policy
    #:sandbox-capabilities
    #:sandbox-supported-p
+   #:freebsd-protect-directories
    #:sandbox-filtered-capability
    #:sandbox-capability
    #:sandbox-capability-backend

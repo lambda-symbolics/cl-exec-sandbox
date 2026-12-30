@@ -1,4 +1,4 @@
-#if !defined(__OpenBSD__) && !defined(__APPLE__)
+#if !defined(__OpenBSD__) && !defined(__APPLE__) && !defined(__FreeBSD__)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -8,6 +8,11 @@
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef __FreeBSD__
+#include <sys/mac.h>
+#include <limits.h>
+#include <stdlib.h>
+#endif
 
 static void fail(const char *message)
 {
@@ -60,6 +65,41 @@ static int confine(int argc, char **argv)
 #if defined(__OpenBSD__) || defined(__APPLE__)
 #include "workspace.h"
 #endif
+
+#ifdef __FreeBSD__
+static int confine(int argc, char **argv)
+{
+  size_t size = 1;
+  int end = 3;
+  char network, *rules, *cursor;
+
+  if (argc < 6)
+    fail_message("missing FreeBSD policy or program");
+  if (!strcmp(argv[2], "isolated"))
+    network = '-';
+  else if (!strcmp(argv[2], "enabled"))
+    network = '+';
+  else
+    fail_message("unsupported FreeBSD network policy");
+  for (; end < argc && strcmp(argv[end], "--"); end++)
+    size += strlen(argv[end]) + 1;
+  if (end == 3 || end + 1 >= argc || size > INT_MAX)
+    fail_message("invalid FreeBSD policy");
+  rules = malloc(size);
+  if (!rules)
+    fail("allocating FreeBSD policy");
+  rules[0] = network;
+  cursor = rules + 1;
+  for (int i = 3; i < end; i++)
+    cursor = stpcpy(cursor, argv[i]) + 1;
+  closefrom(3);
+  if (mac_syscall("mac_exec_sandbox", (int)size, rules) == -1)
+    fail("installing mac_exec_sandbox policy");
+  free(rules);
+  return end;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #if defined(__OpenBSD__) || defined(__APPLE__)
@@ -71,6 +111,9 @@ int main(int argc, char **argv)
   int i = 1;
 #ifdef __OpenBSD__
   if (argc > 1 && !strcmp(argv[1], "--openbsd"))
+    i = confine(argc, argv);
+#elif defined(__FreeBSD__)
+  if (argc > 1 && !strcmp(argv[1], "--freebsd"))
     i = confine(argc, argv);
 #endif
   if (argc < i + 2 || strcmp(argv[i], "--") != 0)

@@ -64,6 +64,44 @@ allow them. Proxy-only mode is unavailable. Programs that require additional
 promises or call =unveil= themselves can fail under this policy. The backend
 does not isolate process IDs. Directory listings can include denied names.
 
+* FreeBSD backend
+
+The =:freebsd-mac= backend requires the process group helper and an optional
+kernel module. The tested host is FreeBSD 15.2-RELEASE amd64 with GENERIC,
+UFS and SBCL. Use a kernel built with =options MAC= and the exact source
+of the running kernel in =/usr/src/sys=. The module uses the private layout
+of the kernel name cache. Rebuild it after each kernel update.
+
+Build both components from the project root:
+
+#+BEGIN_SRC sh
+./scripts/build-helper
+make -C helper/freebsd clean all
+#+END_SRC
+
+Review the module before loading it. As root, load it manually with
+=kldload ./helper/freebsd/mac_exec_sandbox.ko=. Reboot to remove it.
+Run sandboxed commands as an ordinary user outside jails and chroots.
+If the module is unavailable, =sandbox-filtered-capability= reports
+=:missing-freebsd-mac= when the helper is present.
+
+Use =:isolated= to block Internet and Unix sockets except private socket
+pairs. Use =:enabled= for normal networking. Proxy-only mode and process
+namespaces are unavailable. The helper closes descriptors above standard
+error before it installs the policy. Children inherit each restriction
+across fork and exec. A nested launch can only narrow access.
+
+Use =(cl-exec-sandbox:freebsd-protect-directories directories)= to deny
+absolute paths in the current process and its descendants. Invoke it during
+startup before opening files or creating mappings. Existing mappings and
+in-flight operations are outside the scope of the call. A directory listing
+can include denied names. Rules govern paths, so include all names of a
+file when protecting existing hard links. Writes to multiply linked files
+are denied. Use canonical write roots. A read rule on a symlink also blocks
+writes to its target without granting read access there. Unresolved vnode
+paths, including name cache misses, fail closed. Policy storage across all
+layers is bounded by the kernel argument budget.
+
 * macOS backend
 
 The macOS backend runs commands under Seatbelt through =/usr/bin/sandbox-exec=,
@@ -260,7 +298,8 @@ Build the host's private helper and run the complete supported-host test suite:
 #+END_SRC
 
 Portable execution, retained capture and Seatbelt profile translation cases run
-on POSIX hosts. Linux and OpenBSD share the filesystem enforcement cases.
+on POSIX hosts. Linux, OpenBSD and FreeBSD share the filesystem cases.
+On FreeBSD, load the module and install ripgrep before running these tests.
 Run the separate native Windows test system for AppContainer enforcement.
 
 #+BEGIN_SRC sh

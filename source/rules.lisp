@@ -17,9 +17,13 @@
 
 An unrecognized operating system reuses the Linux roots, which name only
 locations a POSIX host is likely to share."
-  (if (member :darwin *features*)
-      +macos-platform-read-roots+
-      +linux-platform-read-roots+))
+  (cond
+    ((member :darwin *features*)
+     +macos-platform-read-roots+)
+    ((member :freebsd *features*)
+     '(#P"/bin/" #P"/sbin/" #P"/usr/" #P"/etc/" #P"/lib/" #P"/libexec/"))
+    (t
+     +linux-platform-read-roots+)))
 
 
 ;;;; -- Resolved Rules --

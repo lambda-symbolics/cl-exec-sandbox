@@ -10,7 +10,9 @@
          (seatbelt     (and macos-p (macos--find-sandbox-exec)))
          (appcontainer (and (member :win32 *features*) (windows--find-helper)))
          (openbsd      (and (member :openbsd *features*) (posix--find-process-group-helper)))
-         (rg           (and (or linux-p macos-p openbsd) (rules--find-rg)))
+         (freebsd      (and (member :freebsd *features*) (freebsd--apply nil)
+                            (posix--find-process-group-helper)))
+         (rg           (and (or linux-p macos-p openbsd freebsd) (rules--find-rg)))
          (helper       (and linux-p (linux--find-helper)))
          (backend      (cond
                          (bwrap
@@ -19,6 +21,8 @@
                           :seatbelt)
                          (openbsd
                           :unveil)
+                         (freebsd
+                          :freebsd-mac)
                          (appcontainer
                           :appcontainer)
                          (t
@@ -30,6 +34,8 @@
                                          :macos)
                                         ((member :openbsd *features*)
                                          :openbsd)
+                                        ((member :freebsd *features*)
+                                         :freebsd)
                                         ((member :win32 *features*)
                                          :windows)
                                         (t
@@ -42,8 +48,8 @@
           :filesystem-deny-globs      (and (not (null backend)) (not (null rg)))
           :nested-overrides           (not (null backend))
           :process-namespaces         (not (null bwrap))
-          :network-enabled            (not (null (or bwrap seatbelt openbsd)))
-          :network-isolated           (not (null (or (and bwrap helper) seatbelt openbsd appcontainer)))
+          :network-enabled            (not (null (or bwrap seatbelt openbsd freebsd)))
+          :network-isolated           (not (null (or (and bwrap helper) seatbelt openbsd freebsd appcontainer)))
           :network-proxy-only         (or (and (not (null bwrap)) (not (null helper)))
                                           (not (null seatbelt)))
           :seccomp                    (not (null helper)))))
@@ -54,7 +60,7 @@
 
 (defstruct (sandbox-capability (:constructor backend--make-capability) (:copier nil))
   "The discovered backend and limits for a filtered run, not a native launch proof."
-  (backend nil :type (member nil :bubblewrap :seatbelt :unveil :appcontainer) :read-only t)
+  (backend nil :type (member nil :bubblewrap :seatbelt :unveil :freebsd-mac :appcontainer) :read-only t)
   (available-p nil :type boolean :read-only t)
   (reason ':unsupported-host :type keyword :read-only t)
   (filesystem-scope nil :type (member nil :policy-rules :explicit-local-paths) :read-only t)
@@ -72,6 +78,8 @@
                      :seatbelt)
                     (:openbsd
                      :unveil)
+                    (:freebsd
+                     :freebsd-mac)
                     (:windows
                      :appcontainer)))
          (reason  (cond
@@ -79,7 +87,7 @@
                      :unsupported-host)
                     ((and policy (not (eq (sandbox-policy-filesystem-kind policy) ':restricted)))
                      :not-filtered)
-                    ((and (eq platform ':openbsd) (eq network ':proxy-only))
+                    ((and (member platform '(:openbsd :freebsd)) (eq network ':proxy-only))
                      :unsupported-network)
                     ((and (eq platform ':windows) (not (eq network ':isolated)))
                      :unsupported-network)
@@ -96,12 +104,14 @@
                     :missing-bubblewrap)
                    (:macos
                     :missing-seatbelt)
-                   (:openbsd
+                   ((:openbsd :freebsd)
                     :missing-native-helper)
                    (:windows
                     :missing-windows-helper)))
                 ((and (eq platform ':linux) (not (eq network ':enabled)) (not helper))
                  :missing-native-helper)
+                ((and (eq platform ':freebsd) (not helper))
+                 :missing-freebsd-mac)
                 ((and (eq platform ':windows) (not compatibility-libraries-p))
                  :missing-windows-compatibility-libraries)
                 ((and policy (not glob-scanner)
@@ -144,6 +154,12 @@ Policy paths are not resolved or authorized, and no native launch is attempted."
         ((member ':openbsd *features*)
          (backend--filtered-diagnostics ':openbsd network
                                         :launcher     (posix--find-process-group-helper)
+                                        :glob-scanner (rules--find-rg)
+                                        :policy       policy))
+        ((member ':freebsd *features*)
+         (backend--filtered-diagnostics ':freebsd network
+                                        :launcher     (posix--find-process-group-helper)
+                                        :helper       (freebsd--apply nil)
                                         :glob-scanner (rules--find-rg)
                                         :policy       policy))
         ((member ':win32 *features*)
@@ -234,6 +250,9 @@ Policy paths are not resolved or authorized, and no native launch is attempted."
       ((member :openbsd *features*)
        (posix--openbsd-plan program-path arguments :policy policy :cwd cwd
                             :environment environment :clear-environment-p clear-environment-p))
+      ((member :freebsd *features*)
+       (freebsd--plan program-path arguments :policy policy :cwd cwd
+                      :environment environment :clear-environment-p clear-environment-p))
       ((member :win32 *features*)
        (windows--appcontainer-plan program-path arguments
                                    :policy              policy
