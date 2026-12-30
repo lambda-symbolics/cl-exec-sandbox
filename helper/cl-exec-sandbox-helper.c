@@ -730,7 +730,7 @@ int main(int argc, char **argv)
     fail_message("an internal mode is required");
   if (argc >= 5 && !strcmp(argv[1], "workspace-server"))
     return workspace_server(argv + 2);
-  if (argc == 5 && !strcmp(argv[1], "workspace-inner"))
+  if (argc == 6 && !strcmp(argv[1], "workspace-inner"))
     return workspace_inner(argv + 2);
   if (argc >= 6 && !strcmp(argv[1], "workspace-client"))
     return workspace_client(atoi(argv[2]), argv + 3);

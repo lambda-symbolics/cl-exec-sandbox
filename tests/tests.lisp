@@ -71,6 +71,8 @@
            :workspace-roots (list (uiop:getcwd)))))
     (test-assert (eq (sandbox-policy-network policy) :isolated)
                  "workspace-write defaults to isolated networking")
+    (test-assert (cl-exec-sandbox:sandbox-policy-mount-proc-p policy)
+                 "workspace-write defaults to a private procfs")
     (test-assert (= (length (sandbox-policy-filesystem-rules policy)) 4)
                  "workspace-write grants root read, project write, and temp writes")
     (test-assert
@@ -277,6 +279,7 @@ host. They do not verify that macOS enforces the profile."
          (outside-file   (merge-pathnames "blocked.txt" outside))
          (policy
            (workspace-write-sandbox-policy :workspace-roots   (list root)
+                                           :mount-proc-p      nil
                                            :write-tmpdir-p    nil
                                            :write-slash-tmp-p nil)))
     (unwind-protect
@@ -295,6 +298,15 @@ host. They do not verify that macOS enforces the profile."
                             (uiop:native-namestring git-file))))
                   :policy            policy
                   :working-directory root)))
+           #+linux
+           (let ((plan (cl-exec-sandbox:sandbox-build-plan
+                        "/bin/sh" nil :policy policy :working-directory root)))
+             (unwind-protect
+                  (let ((arguments (cl-exec-sandbox:sandbox-plan-arguments plan)))
+                    (test-assert (and (member "--unshare-pid" arguments :test #'string=)
+                                      (not (member "--proc" arguments :test #'string=)))
+                                 "inheriting procfs only skips the private mount"))
+               (cl-exec-sandbox:sandbox-plan-cleanup plan)))
            (test-assert (probe-file workspace-file)
                         "workspace-write publishes a file below the project root")
            (test-assert (not (probe-file outside-file))

@@ -31,6 +31,13 @@ the Lisp sources.
 Run =scripts/build-helper= to build the POSIX helpers, or pass =--static= for
 static executables. The script owns the source inventory and compiler flags.
 
+By default, workspace commands use a private procfs in a new PID namespace.
+If a container forbids mounting procfs, pass =:mount-proc-p nil= to
+=workspace-write-sandbox-policy= to inherit the existing =/proc= through
+the read-only root mount. This preserves container masks. Commands still
+run in a new PID namespace but may see outer processes and their arguments.
+You can choose the mode for each command with or without a workspace launcher.
+
 * Workspace commands under mandatory folder protection
 
 On Linux, macOS and OpenBSD, call =prepare-workspace-launcher= with the

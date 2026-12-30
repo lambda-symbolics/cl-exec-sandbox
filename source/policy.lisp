@@ -188,10 +188,13 @@
        workspace-roots
        launcher
        (network :isolated)
+       (mount-proc-p t)
        (write-tmpdir-p t)
        (write-slash-tmp-p t)
        (protected-metadata-names '(".git" ".agents" ".codex")))
-  "Return a read-only host policy with writable project and temporary roots."
+  "Return a read-only host policy with writable project and temporary roots.
+On Linux, set MOUNT-PROC-P to NIL to inherit the existing read-only /proc
+instead of mounting a private procfs for the new PID namespace."
   (unless workspace-roots
     (error 'sandbox-policy-error
            :message "A workspace-write policy requires at least one workspace root."))
@@ -203,6 +206,7 @@
       (setf rules (append rules (list (policy--special-rule :tmpdir :write)))))
     (let ((policy (make-sandbox-policy
                    :network                  network
+                   :mount-proc-p             mount-proc-p
                    :workspace-roots          workspace-roots
                    :protected-metadata-names protected-metadata-names
                    :filesystem-rules         rules)))

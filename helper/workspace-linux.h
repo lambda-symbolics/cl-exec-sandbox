@@ -41,8 +41,16 @@ static int workspace_ruleset(char **policy)
   return fd;
 }
 
-/* Bubblewrap replaces the host mounts with a device tree and a procfs for
- * this PID namespace. Grant access only to these new roots. */
+static int workspace_private_proc(const char *mode)
+{
+  if (!strcmp(mode, "private"))
+    return 1;
+  if (strcmp(mode, "inherit"))
+    fail_message("invalid workspace procfs mode");
+  return 0;
+}
+
+/* Grant access only to new mounts. Inherited mounts use the pinned grants. */
 static void workspace_mount(int ruleset, const char *path, uint64_t rights)
 {
   struct landlock_path_beneath_attr rule = {
@@ -58,7 +66,8 @@ static void workspace_mount(int ruleset, const char *path, uint64_t rights)
 static int workspace_inner(char **args)
 {
   workspace_mount(atoi(args[0]), "/dev", 0xffff);
-  workspace_mount(atoi(args[0]), "/proc", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR);
+  if (workspace_private_proc(args[3]))
+    workspace_mount(atoi(args[0]), "/proc", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR);
   if (syscall(SYS_landlock_restrict_self, atoi(args[0]), 0))
     fail("apply mandatory Landlock policy");
   close(atoi(args[0]));
@@ -73,13 +82,18 @@ static int workspace_inner(char **args)
 
 static void workspace_launch(FILE *stream, char **policy)
 {
+  char *procfs = field(stream, 0);
   int ruleset = workspace_ruleset(policy);
   struct strings command = {0};
   char *base[] = {"bwrap", "--die-with-parent", "--new-session", "--unshare-user",
                   "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net",
-                  "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", NULL};
+                  "--ro-bind", "/", "/", "--dev", "/dev", NULL};
   for (char **arg = base; *arg; arg++)
     append(&command, *arg);
+  if (workspace_private_proc(procfs)) {
+    append(&command, "--proc");
+    append(&command, "/proc");
+  }
   for (;;) {
     char *access = field(stream, 0);
     if (!strcmp(access, "--"))
@@ -119,6 +133,7 @@ static void workspace_launch(FILE *stream, char **policy)
   append(&command, descriptor);
   append(&command, helper);
   append(&command, payload);
+  append(&command, procfs);
   fexecve(wrapper, command.items, environ);
   fail("start Bubblewrap");
 }

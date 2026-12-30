@@ -125,7 +125,8 @@ owns the descriptors. Return NIL if native tools are absent."
                    :launcher               launcher
                    :program                (workspace-launcher-program launcher)
                    :arguments
-                   (append (loop for rule in rules
+                   (append #+linux (list (if (sandbox-policy-mount-proc-p policy) "private" "inherit"))
+                           (loop for rule in rules
                                  for path = (uiop:native-namestring (resolved-filesystem-rule-path rule))
                                  unless (string= path "/")
                                    append (list (ecase (resolved-filesystem-rule-access rule)
