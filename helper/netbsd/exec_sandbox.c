@@ -1,10 +1,7 @@
 /*
- * Protect existing directories in one process and its descendants.
- *
- * Resolve names once, before publishing a credential.  FFS, GEFS and the
- * name cache authorize searches on the directory vnode.  The
- * cache can call us with its own locks held.  Never walk the file system
- * from a listener.
+ * Apply directory exclusions and command restrictions to a credential.
+ * Resolve policy names before publication.  Never call namei or acquire
+ * vnode locks from a listener.  The name cache itself authorizes searches.
  */
 
 #include <sys/param.h>
@@ -17,6 +14,7 @@
 #include <sys/mount.h>
 #include <sys/namei.h>
 #include <sys/proc.h>
+#include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/vnode.h>
@@ -28,6 +26,11 @@ struct sandbox {
 	unsigned int	refs;
 	size_t		size;
 	size_t		count;
+	struct sandbox	*inherited;
+	bool		command;
+	bool		isolated;
+	size_t		writable;
+	struct vnode	*nullvp;
 	struct vnode	*roots[];
 };
 
@@ -45,6 +48,10 @@ sandbox_release(struct sandbox *sb)
 	/* Credential destruction may run under a process or vnode lock. */
 	for (i = 0; i < sb->count; i++)
 		vrele_async(sb->roots[i]);
+	if (sb->nullvp != NULL)
+		vrele_async(sb->nullvp);
+	if (sb->inherited != NULL)
+		sandbox_release(sb->inherited);
 	kmem_free(sb, sb->size);
 }
 
@@ -74,6 +81,141 @@ sandbox_cred(kauth_cred_t cred, kauth_action_t action, void *cookie,
 	return KAUTH_RESULT_ALLOW;
 }
 
+/*
+ * Consult only cached parent edges.  cache_revlookup takes a reference
+ * without locking the parent.  Do not ask it to authorize a search: that
+ * would re-enter kauth.  A miss, a busy parent or a mount boundary ends
+ * the proof.  The caller holds a reference to the starting vnode.
+ */
+static bool
+sandbox_writable(const struct sandbox *sb, struct vnode *vp)
+{
+	struct vnode *parent;
+	size_t i, depth;
+	bool writable = false;
+
+	if (vp == NULL || (vp->v_type != VDIR && vp->v_type != VREG &&
+	    vp->v_type != VLNK && vp->v_type != VFIFO))
+		return false;
+
+	/* Each edge consumes at least one byte of a legal pathname. */
+	for (depth = 0; depth < PATH_MAX; depth++) {
+		for (i = sb->writable; i < sb->count; i++) {
+			if (vp == sb->roots[i])
+				goto out;
+		}
+		for (i = 0; i < sb->writable; i++) {
+			if (vp == sb->roots[i]) {
+				writable = true;
+				goto out;
+			}
+		}
+		if (cache_revlookup(vp, &parent, NULL, NULL, false, 0) != 0)
+			break;
+		if (depth != 0)
+			vrele_async(vp);
+		vp = parent;
+	}
+out:
+	if (depth != 0)
+		vrele_async(vp);
+	return writable;
+}
+
+/*
+ * In a non-sticky directory unlink and rmdir may check only VWRITE on
+ * the parent.  In a metadata parent allow only native calls that cannot
+ * remove an entry without a further check on the victim.  genfs checks
+ * both source and replacement vnodes on rename.
+ */
+static bool
+sandbox_safe_operation(void)
+{
+	const struct sysent *call = curlwp->l_sysent;
+
+	return call == &sysent[SYS_open] || call == &sysent[SYS_openat] ||
+	    call == &sysent[SYS_access] || call == &sysent[SYS_faccessat] ||
+	    call == &sysent[SYS_mkdir] || call == &sysent[SYS_mkdirat] ||
+	    call == &sysent[SYS_link] || call == &sysent[SYS_linkat] ||
+	    call == &sysent[SYS_symlink] || call == &sysent[SYS_symlinkat] ||
+	    call == &sysent[SYS_mkfifo] || call == &sysent[SYS_mkfifoat] ||
+	    call == &sysent[SYS_rename] || call == &sysent[SYS_renameat] ||
+	    call == &sysent[SYS___posix_rename];
+}
+/*
+ * A create check names only the parent.  The launcher reserves absent
+ * metadata names with empty directories.  Deny removal or replacement
+ * of any anchor, even if its parent is writable.  Refuse directory
+ * mutations if a reservation has disappeared since launch.
+ */
+static bool
+sandbox_directory(const struct sandbox *sb, struct vnode *dir)
+{
+	struct vnode *parent;
+	size_t i;
+
+	if (!sandbox_writable(sb, dir))
+		return false;
+	for (i = sb->writable; i < sb->count; i++) {
+		if (cache_revlookup(sb->roots[i], &parent, NULL, NULL,
+		    false, 0) != 0)
+			return false;
+		if (parent == dir && !sandbox_safe_operation()) {
+			vrele_async(parent);
+			return false;
+		}
+		vrele_async(parent);
+	}
+	return true;
+}
+
+static bool
+sandbox_permit(const struct sandbox *sb, kauth_action_t action,
+    struct vnode *vp, struct vnode *dvp)
+{
+	size_t i;
+
+	/* Fast-path lookups may already hold name cache locks. */
+	action &= ~(KAUTH_VNODE_READ_DATA | KAUTH_VNODE_EXECUTE |
+	    KAUTH_VNODE_READ_TIMES | KAUTH_VNODE_READ_FLAGS |
+	    KAUTH_VNODE_READ_SYSFLAGS | KAUTH_VNODE_READ_SECURITY |
+	    KAUTH_VNODE_READ_ATTRIBUTES | KAUTH_VNODE_READ_EXTATTRIBUTES |
+	    KAUTH_VNODE_IS_EXEC | KAUTH_VNODE_HAS_SYSFLAGS | KAUTH_VNODE_ACCESS);
+	if (action == 0)
+		return true;
+	if (action & (KAUTH_VNODE_DELETE | KAUTH_VNODE_RENAME)) {
+		if (vp == NULL && (action & KAUTH_VNODE_DELETE))
+			return false;
+		for (i = 0; i < sb->count; i++) {
+			if (vp == sb->roots[i])
+				return false;
+		}
+		return sandbox_directory(sb, dvp);
+	}
+	if (vp == NULL)
+		return false;
+	if (vp == sb->nullvp)
+		return (action & ~(KAUTH_VNODE_WRITE_DATA |
+		    KAUTH_VNODE_APPEND_DATA)) == 0;
+	if (vp->v_type == VDIR)
+		return sandbox_directory(sb, vp);
+	return sandbox_writable(sb, vp);
+}
+
+static int
+sandbox_network(kauth_cred_t cred, kauth_action_t action, void *cookie,
+    void *request, void *arg1, void *arg2, void *arg3)
+{
+	const struct sandbox *sb;
+
+	if (action != KAUTH_NETWORK_SOCKET ||
+	    request != KAUTH_ARG(KAUTH_REQ_NETWORK_SOCKET_OPEN))
+		return KAUTH_RESULT_DEFER;
+	sb = kauth_cred_getdata(cred, sandbox_key);
+	if (sb != NULL && sb->isolated)
+		return KAUTH_RESULT_DENY;
+	return KAUTH_RESULT_DEFER;
+}
 static int
 sandbox_vnode(kauth_cred_t cred, kauth_action_t action, void *cookie,
     void *vp, void *dvp, void *arg2, void *arg3)
@@ -82,6 +224,11 @@ sandbox_vnode(kauth_cred_t cred, kauth_action_t action, void *cookie,
 	size_t i;
 
 	sb = kauth_cred_getdata(cred, sandbox_key);
+	if (sb != NULL && sb->command) {
+		if (!sandbox_permit(sb, action, vp, dvp))
+			return KAUTH_RESULT_DENY;
+		sb = sb->inherited;
+	}
 	if (sb == NULL)
 		return KAUTH_RESULT_DEFER;
 	for (i = 0; i < sb->count; i++) {
@@ -138,20 +285,26 @@ sandbox_check_start(const struct sandbox *sb)
 	struct vnode *dir;
 	int fd, last;
 	size_t i;
-	bool directory;
+	bool unsafe;
 
 	mutex_enter(&files->fd_lock);
 	last = files->fd_lastfile;
 	mutex_exit(&files->fd_lock);
 	for (fd = 0; fd <= last; fd++) {
-		if (fd_getvnode(fd, &fp) != 0)
+		fp = fd_getfile(fd);
+		if (fp == NULL)
 			continue;
-		directory = fp->f_vnode->v_type == VDIR;
-		fd_putvnode(fd);
-		if (directory)
+		unsafe = fp->f_type == DTYPE_VNODE &&
+		    fp->f_vnode->v_type == VDIR;
+		if (sb->command && (fd > 2 || fp->f_type == DTYPE_SOCKET))
+			unsafe = true;
+		fd_putfile(fd);
+		if (unsafe)
 			return EBUSY;
 	}
 
+	if (sb->command)
+		return 0;
 	rw_enter(&cwd->cwdi_lock, RW_READER);
 	dir = cwd->cwdi_cdir;
 	vref(dir);
@@ -176,30 +329,40 @@ sandbox_supported(struct vnode *vp)
 	if (vp == rootvnode || vn_lock(vp, LK_SHARED) != 0)
 		return false;
 	name = vp->v_mount->mnt_op->vfs_name;
-	supported = strcmp(name, MOUNT_FFS) == 0 || strcmp(name, "gefs") == 0;
+	supported = strcmp(name, MOUNT_FFS) == 0 ||
+	    strcmp(name, MOUNT_TMPFS) == 0 || strcmp(name, "gefs") == 0;
 	VOP_UNLOCK(vp);
 	return supported;
 }
+
 /* Transfer the caller's reference only on success. */
 static int
 sandbox_publish(struct sandbox *sb)
 {
 	kauth_cred_t old, next;
+	struct sandbox *prior;
 
 	next = kauth_cred_alloc();
 	proc_crmod_enter();
 	old = curproc->p_cred;
-	if (kauth_cred_getdata(old, sandbox_key) != NULL) {
+	prior = kauth_cred_getdata(old, sandbox_key);
+	if (prior != NULL && (!sb->command || prior->command)) {
 		proc_crmod_leave(old, next, false);
 		return EPERM;
 	}
 	kauth_cred_clone(old, next);
+	/* Transfer the reference acquired by KAUTH_CRED_COPY. */
+	sb->inherited = prior;
 	kauth_cred_setdata(next, sandbox_key, sb);
 	proc_crmod_leave(next, old, false);
 	return 0;
 }
 
-/* ABI 1: a version byte followed by NUL-terminated absolute paths. */
+/*
+ * ABI 1 lists denied directories.  ABI 2 starts with '-' (isolated) or
+ * '+' (network enabled), then writable roots and read-only anchors.
+ * Each rule is a mode byte and a NUL-terminated absolute path.
+ */
 static int
 sandbox_install(const char *data, size_t len)
 {
@@ -208,12 +371,21 @@ sandbox_install(const char *data, size_t len)
 	const char *end, *path;
 	size_t count, size;
 	int error;
+	bool command = data[0] == '-' || data[0] == '+';
+	bool readonly = false;
 
-	if (data[0] != 1 || data[len - 1] != '\0')
+	if ((!command && data[0] != 1) || data[len - 1] != '\0')
 		return EINVAL;
 	end = data + len;
 	count = 0;
 	for (path = data + 1; path < end; path += strlen(path) + 1) {
+		if (command) {
+			if (*path == 'r')
+				readonly = true;
+			else if (*path != 'w' || readonly)
+				return EINVAL;
+			path++;
+		}
 		if (*path != '/')
 			return EINVAL;
 		/* pathbuf_create requires a string that fits in PATH_MAX. */
@@ -227,12 +399,28 @@ sandbox_install(const char *data, size_t len)
 	sb = kmem_zalloc(size, KM_SLEEP);
 	sb->size = size;
 	sb->refs = 1;
+	sb->command = command;
+	sb->isolated = data[0] == '-';
+	if (command) {
+		error = namei_simple_kernel("/dev/null", NSM_NOFOLLOW_NOEMULROOT,
+		    &sb->nullvp);
+		if (error != 0)
+			goto fail;
+		if (sb->nullvp->v_type != VCHR) {
+			error = ENXIO;
+			goto fail;
+		}
+	}
 	for (path = data + 1; path < end; path += strlen(path) + 1) {
-		error = namei_simple_kernel(path, NSM_FOLLOW_NOEMULROOT, &vp);
+		if (command && *path++ == 'w')
+			sb->writable++;
+		error = namei_simple_kernel(path, command ?
+		    NSM_NOFOLLOW_NOEMULROOT : NSM_FOLLOW_NOEMULROOT, &vp);
 		if (error != 0)
 			goto fail;
 		sb->roots[sb->count++] = vp;
-		if (vp->v_type != VDIR) {
+		if (vp->v_type != VDIR && !(command &&
+		    sb->count > sb->writable && vp->v_type == VREG)) {
 			error = ENOTDIR;
 			goto fail;
 		}
@@ -259,9 +447,17 @@ sandbox_sysctl(SYSCTLFN_ARGS)
 
 	if (!atomic_load_acquire(&ready))
 		return ENXIO;
-	if (l == NULL || l != curlwp || namelen != 0 || oldp != NULL)
+	if (l == NULL || l != curlwp || namelen != 0)
 		return EINVAL;
-	if (newp == NULL || newlen < 3)
+	if (newp == NULL) {
+		struct sysctlnode node = *rnode;
+		uint8_t version = 2;
+
+		node.sysctl_data = &version;
+		node.sysctl_size = sizeof(version);
+		return sysctl_lookup(SYSCTLFN_CALL(&node));
+	}
+	if (oldp != NULL || newlen < 3)
 		return EINVAL;
 	if (newlen > ARG_MAX)
 		return E2BIG;
@@ -298,7 +494,7 @@ exec_sandbox_modcmd(modcmd_t cmd, void *arg)
 		return error;
 	error = sysctl_createv(NULL, 0, NULL, NULL,
 	    CTLFLAG_READWRITE | CTLFLAG_ANYWRITE, CTLTYPE_STRUCT,
-	    "exec_sandbox", SYSCTL_DESCR("Deny directory traversal"),
+	    "exec_sandbox", SYSCTL_DESCR("Install process restrictions"),
 	    sandbox_sysctl, 0, NULL, 0, CTL_SECURITY, CTL_CREATE, CTL_EOL);
 	if (error != 0) {
 		kauth_deregister_key(sandbox_key);
@@ -313,6 +509,8 @@ exec_sandbox_modcmd(modcmd_t cmd, void *arg)
 	    sandbox_cred, NULL) == NULL ||
 	    kauth_listen_scope(KAUTH_SCOPE_VNODE,
 	    sandbox_vnode, NULL) == NULL ||
+	    kauth_listen_scope(KAUTH_SCOPE_NETWORK,
+	    sandbox_network, NULL) == NULL ||
 	    kauth_listen_scope(KAUTH_SCOPE_PROCESS,
 	    sandbox_process, NULL) == NULL ||
 	    kauth_listen_scope(KAUTH_SCOPE_SYSTEM,

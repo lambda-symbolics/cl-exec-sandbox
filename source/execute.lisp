@@ -95,6 +95,9 @@
              #+(or linux darwin openbsd)
              (when (typep plan 'workspace-plan)
                (return-from launch (workspace--launch-client plan arguments)))
+             #+netbsd
+             (when (typep plan 'netbsd-plan)
+               (netbsd--reserve plan))
              (apply #'uiop:launch-program
                     (cons (uiop:native-namestring (sandbox-plan-program plan))
                           (sandbox-plan-arguments plan))

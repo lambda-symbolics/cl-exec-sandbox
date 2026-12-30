@@ -1,4 +1,4 @@
-#if !defined(__OpenBSD__) && !defined(__APPLE__) && !defined(__FreeBSD__)
+#if !defined(__OpenBSD__) && !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -10,6 +10,11 @@
 #include <unistd.h>
 #ifdef __FreeBSD__
 #include <sys/mac.h>
+#elif defined(__NetBSD__)
+#include <sys/sysctl.h>
+#include <fcntl.h>
+#endif
+#if defined(__FreeBSD__) || defined(__NetBSD__)
 #include <limits.h>
 #include <stdlib.h>
 #endif
@@ -66,7 +71,7 @@ static int confine(int argc, char **argv)
 #include "workspace.h"
 #endif
 
-#ifdef __FreeBSD__
+#if defined(__FreeBSD__) || defined(__NetBSD__)
 static int confine(int argc, char **argv)
 {
   size_t size = 1;
@@ -74,27 +79,34 @@ static int confine(int argc, char **argv)
   char network, *rules, *cursor;
 
   if (argc < 6)
-    fail_message("missing FreeBSD policy or program");
+    fail_message("missing BSD policy or program");
   if (!strcmp(argv[2], "isolated"))
     network = '-';
   else if (!strcmp(argv[2], "enabled"))
     network = '+';
   else
-    fail_message("unsupported FreeBSD network policy");
+    fail_message("unsupported BSD network policy");
   for (; end < argc && strcmp(argv[end], "--"); end++)
     size += strlen(argv[end]) + 1;
   if (end == 3 || end + 1 >= argc || size > INT_MAX)
-    fail_message("invalid FreeBSD policy");
+    fail_message("invalid BSD policy");
   rules = malloc(size);
   if (!rules)
-    fail("allocating FreeBSD policy");
+    fail("allocating BSD policy");
   rules[0] = network;
   cursor = rules + 1;
   for (int i = 3; i < end; i++)
     cursor = stpcpy(cursor, argv[i]) + 1;
+#ifdef __NetBSD__
+  if (fcntl(3, F_CLOSEM) == -1 && errno != EBADF)
+    fail("closing inherited descriptors");
+  if (sysctlbyname("security.exec_sandbox", NULL, NULL, rules, size) == -1)
+    fail("installing exec_sandbox policy");
+#else
   closefrom(3);
   if (mac_syscall("mac_exec_sandbox", (int)size, rules) == -1)
     fail("installing mac_exec_sandbox policy");
+#endif
   free(rules);
   return end;
 }
@@ -114,6 +126,9 @@ int main(int argc, char **argv)
     i = confine(argc, argv);
 #elif defined(__FreeBSD__)
   if (argc > 1 && !strcmp(argv[1], "--freebsd"))
+    i = confine(argc, argv);
+#elif defined(__NetBSD__)
+  if (argc > 1 && !strcmp(argv[1], "--netbsd"))
     i = confine(argc, argv);
 #endif
   if (argc < i + 2 || strcmp(argv[i], "--") != 0)

@@ -64,12 +64,27 @@ allow them. Proxy-only mode is unavailable. Programs that require additional
 promises or call =unveil= themselves can fail under this policy. The backend
 does not isolate process IDs. Directory listings can include denied names.
 
-* NetBSD directory protection
+* NetBSD backend
 
 Use =netbsd-protect-directories= once during trusted startup with a list of
 absolute directory pathnames. The module pins the resolved directories and
-denies traversal through them for the process and its descendants. It does
-not implement workspace write restrictions or network isolation.
+denies traversal through them for the process and its descendants.
+
+For =workspace-write-sandbox-policy=, install the process group helper and
+load ABI 2 of =exec_sandbox=. The =:netbsd-kauth= backend requires both.
+The original directory-only module supports only the startup policy.
+A command can add one layer of restrictions to that policy. With =:isolated=
+networking the kernel denies socket creation, including local sockets.
+
+Use ordinary user credentials, local file systems with kauth checks and
+stable paths. Supply existing writable directories on FFS, GEFS or tmpfs.
+The module checks cached parent references for writes and denies writes
+when it cannot establish ancestry. Use regular files or directories for
+protected metadata, not symlinks. The launcher reserves absent metadata
+names with empty directories for the duration of a command. An interrupted
+host can leave these directories behind. NetBSD sometimes checks only the
+parent on removal. Direct deletions in the parent of protected metadata
+can therefore fail even for unrelated entries.
 
 Build against the running kernel sources in =/usr/src/sys=. As root, load
 the module only after review. It cannot be unloaded until reboot.
@@ -80,9 +95,9 @@ make dependall
 modload ./exec_sandbox.kmod
 #+END_SRC
 
-We tested FFS on NetBSD 10.2 GENERIC amd64 and GEFS on a custom NetBSD 11.0
-amd64 kernel. The module rejects other file systems, missing roots and the
-system root. The kernel may expose directory names and metadata. Keep the
+We tested directory traversal protection on NetBSD 10.2 GENERIC amd64 with
+FFS and a custom NetBSD 11.0 amd64 kernel with GEFS. The module rejects
+missing roots and the system root. The kernel may expose names and metadata. Keep the
 directory layout stable.
 External hard links, alternate mounts and previously acquired file handles
 or mappings are outside this policy. Close directory descriptors and start
