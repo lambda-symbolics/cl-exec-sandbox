@@ -71,9 +71,8 @@ absolute directory pathnames. The module pins the resolved directories and
 denies traversal through them for the process and its descendants.
 
 For =workspace-write-sandbox-policy=, install the process group helper and
-load ABI 2 of =exec_sandbox=. The =:netbsd-kauth= backend requires both.
-The original directory-only module supports only the startup policy.
-A command can add one layer of restrictions to that policy. With =:isolated=
+load =exec_sandbox=. The =:netbsd-kauth= backend requires both. A command
+can add one layer of restrictions to the startup policy. With =:isolated=
 networking the kernel denies socket creation, including local sockets.
 
 Use ordinary user credentials, local file systems with kauth checks and

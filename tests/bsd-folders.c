@@ -45,13 +45,11 @@ worker(void *arg)
 static int
 install(const char *path)
 {
+#ifdef __NetBSD__
+	return sysctlbyname("security.exec_sandbox", NULL, NULL, path, strlen(path) + 1);
+#else
 	char policy[PATH_MAX + 8];
 	int n;
-
-#ifdef __NetBSD__
-	n = snprintf(policy, sizeof(policy), "\001%s", path);
-	return sysctlbyname("security.exec_sandbox", NULL, NULL, policy, n + 1);
-#else
 	n = snprintf(policy, sizeof(policy), "+w/%cd%s", 0, path);
 	return mac_syscall("mac_exec_sandbox", n + 1, policy);
 #endif

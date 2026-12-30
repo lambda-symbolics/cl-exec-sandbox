@@ -359,9 +359,9 @@ sandbox_publish(struct sandbox *sb)
 }
 
 /*
- * ABI 1 lists denied directories.  ABI 2 starts with '-' (isolated) or
- * '+' (network enabled), then writable roots and read-only anchors.
- * Each rule is a mode byte and a NUL-terminated absolute path.
+ * A directory policy lists NUL-terminated absolute paths to deny.
+ * Commands start with '-' (isolated) or '+' (network enabled), followed
+ * by writable and read-only paths prefixed with 'w' and 'r' respectively.
  */
 static int
 sandbox_install(const char *data, size_t len)
@@ -372,13 +372,16 @@ sandbox_install(const char *data, size_t len)
 	size_t count, size;
 	int error;
 	bool command = data[0] == '-' || data[0] == '+';
+	bool isolated = data[0] == '-';
 	bool readonly = false;
 
-	if ((!command && data[0] != 1) || data[len - 1] != '\0')
+	if (data[len - 1] != '\0')
 		return EINVAL;
 	end = data + len;
+	if (command)
+		data++;
 	count = 0;
-	for (path = data + 1; path < end; path += strlen(path) + 1) {
+	for (path = data; path < end; path += strlen(path) + 1) {
 		if (command) {
 			if (*path == 'r')
 				readonly = true;
@@ -400,7 +403,7 @@ sandbox_install(const char *data, size_t len)
 	sb->size = size;
 	sb->refs = 1;
 	sb->command = command;
-	sb->isolated = data[0] == '-';
+	sb->isolated = isolated;
 	if (command) {
 		error = namei_simple_kernel("/dev/null", NSM_NOFOLLOW_NOEMULROOT,
 		    &sb->nullvp);
@@ -411,7 +414,7 @@ sandbox_install(const char *data, size_t len)
 			goto fail;
 		}
 	}
-	for (path = data + 1; path < end; path += strlen(path) + 1) {
+	for (path = data; path < end; path += strlen(path) + 1) {
 		if (command && *path++ == 'w')
 			sb->writable++;
 		error = namei_simple_kernel(path, command ?
@@ -450,12 +453,9 @@ sandbox_sysctl(SYSCTLFN_ARGS)
 	if (l == NULL || l != curlwp || namelen != 0)
 		return EINVAL;
 	if (newp == NULL) {
-		struct sysctlnode node = *rnode;
-		uint8_t version = 2;
-
-		node.sysctl_data = &version;
-		node.sysctl_size = sizeof(version);
-		return sysctl_lookup(SYSCTLFN_CALL(&node));
+		if (oldlenp != NULL)
+			*oldlenp = 0;
+		return 0;
 	}
 	if (oldp != NULL || newlen < 3)
 		return EINVAL;
