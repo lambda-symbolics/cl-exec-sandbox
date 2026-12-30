@@ -80,10 +80,10 @@ make dependall
 modload ./exec_sandbox.kmod
 #+END_SRC
 
-We tested FFS on NetBSD 10.2 GENERIC amd64. The module also accepts GEFS
-on custom kernels. We have only compiled that configuration. Other file
-systems, missing roots and the system root are rejected. The kernel may
-expose directory names and metadata. Keep the directory layout stable.
+We tested FFS on NetBSD 10.2 GENERIC amd64 and GEFS on a custom NetBSD 11.0
+amd64 kernel. The module rejects other file systems, missing roots and the
+system root. The kernel may expose directory names and metadata. Keep the
+directory layout stable.
 External hard links, alternate mounts and previously acquired file handles
 or mappings are outside this policy. Close directory descriptors and start
 outside the protected trees. Keep the working directory and descriptors
@@ -91,7 +91,7 @@ stable during installation. Do not pass in handles from unrestricted peers.
 
 To test either BSD module, compile =tests/bsd-folders.c= with =cc -pthread=
 and name the executable =check=. Run =./check= as an ordinary user in a
-fresh directory on FFS or UFS.
+fresh directory on FFS, GEFS or UFS.
 * FreeBSD backend
 
 The =:freebsd-mac= backend requires the process group helper and an optional
