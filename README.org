@@ -64,6 +64,34 @@ allow them. Proxy-only mode is unavailable. Programs that require additional
 promises or call =unveil= themselves can fail under this policy. The backend
 does not isolate process IDs. Directory listings can include denied names.
 
+* NetBSD directory protection
+
+Use =netbsd-protect-directories= once during trusted startup with a list of
+absolute directory pathnames. The module pins the resolved directories and
+denies traversal through them for the process and its descendants. It does
+not implement workspace write restrictions or network isolation.
+
+Build against the running kernel sources in =/usr/src/sys=. As root, load
+the module only after review. It cannot be unloaded until reboot.
+
+#+BEGIN_SRC sh
+cd helper/netbsd
+make dependall
+modload ./exec_sandbox.kmod
+#+END_SRC
+
+We tested FFS on NetBSD 10.2 GENERIC amd64. The module also accepts GEFS
+on custom kernels. We have only compiled that configuration. Other file
+systems, missing roots and the system root are rejected. The kernel may
+expose directory names and metadata. Keep the directory layout stable.
+External hard links, alternate mounts and previously acquired file handles
+or mappings are outside this policy. Close directory descriptors and start
+outside the protected trees. Keep the working directory and descriptors
+stable during installation. Do not pass in handles from unrestricted peers.
+
+To test either BSD module, compile =tests/bsd-folders.c= with =cc -pthread=
+and name the executable =check=. Run =./check= as an ordinary user in a
+fresh directory on FFS or UFS.
 * FreeBSD backend
 
 The =:freebsd-mac= backend requires the process group helper and an optional

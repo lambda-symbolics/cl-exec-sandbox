@@ -51,6 +51,7 @@ Windows.")
    #:sandbox-capabilities
    #:sandbox-supported-p
    #:freebsd-protect-directories
+   #:netbsd-protect-directories
    #:sandbox-filtered-capability
    #:sandbox-capability
    #:sandbox-capability-backend
