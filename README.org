@@ -31,6 +31,25 @@ the Lisp sources.
 Run =scripts/build-helper= to build the POSIX helpers, or pass =--static= for
 static executables. The script owns the source inventory and compiler flags.
 
+* Workspace commands under mandatory folder protection
+
+On Linux, macOS and OpenBSD, call =prepare-workspace-launcher= with the
+canonical protected directories before restricting the calling process. On
+Linux also pass the handled mask as =:landlock-rights= and a list of
+=(descriptor . rights)= pairs as =:landlock-rules=. Close your copies of
+these descriptors after the call. Use Bubblewrap with =--bind-fd= and
+=--ro-bind-fd= support and physical workspace paths.
+
+Pass the returned handle as =:launcher= to =workspace-write-sandbox-policy=.
+A missing native helper returns =nil=. Check for that before offering sandbox
+mode. Call =close-workspace-launcher= after the last command, or keep the
+handle for the process lifetime. Use trusted helper binaries and a stable
+directory layout. Only pass trusted policy inputs and standard streams.
+
+Each command runs with isolated networking. On Linux the launcher sets up
+mounts before applying Landlock and seccomp. On macOS and OpenBSD the
+launcher combines the mandatory denials and command rules in one policy.
+
 * OpenBSD backend
 
 Build the process group helper with =./scripts/build-helper=. For a filtered

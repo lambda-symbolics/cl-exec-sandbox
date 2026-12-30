@@ -17,6 +17,7 @@
                               (:file "posix")
                               (:file "linux")
                               (:file "macos")
+                             #+(or linux darwin openbsd) (:file "workspace")
                               (:file "windows")
                               (:file "backend")
                               (:file "capture")

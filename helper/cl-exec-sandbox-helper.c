@@ -723,10 +723,17 @@ static int proxy_outer_main(int argc, char **argv)
   return 125;
 }
 
+#include "workspace.h"
 int main(int argc, char **argv)
 {
   if (argc < 2)
     fail_message("an internal mode is required");
+  if (argc >= 5 && !strcmp(argv[1], "workspace-server"))
+    return workspace_server(argv + 2);
+  if (argc == 5 && !strcmp(argv[1], "workspace-inner"))
+    return workspace_inner(argv + 2);
+  if (argc >= 6 && !strcmp(argv[1], "workspace-client"))
+    return workspace_client(atoi(argv[2]), argv + 3);
   if (strcmp(argv[1], "inner") == 0)
     return inner_main(argc, argv);
   if (strcmp(argv[1], "proxy-outer") == 0)

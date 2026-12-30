@@ -92,9 +92,11 @@
                    :message (format nil "Malformed environment entry: ~S" entry))))
         (setf arguments (list* :environment environment arguments))))
     (flet ((launch ()
+             #+(or linux darwin openbsd)
+             (when (typep plan 'workspace-plan)
+               (return-from launch (workspace--launch-client plan arguments)))
              (apply #'uiop:launch-program
-                    (cons (uiop:native-namestring
-                           (sandbox-plan-program plan))
+                    (cons (uiop:native-namestring (sandbox-plan-program plan))
                           (sandbox-plan-arguments plan))
                     arguments)))
       #+sbcl

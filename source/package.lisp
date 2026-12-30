@@ -42,6 +42,8 @@ Windows.")
    #:sandbox-policy-isolate-processes-p
    #:sandbox-policy-protected-metadata-names
    #:read-only-sandbox-policy
+   #:prepare-workspace-launcher
+   #:close-workspace-launcher
    #:workspace-write-sandbox-policy
    #:appcontainer-sandbox-policy
    #:unrestricted-sandbox-policy

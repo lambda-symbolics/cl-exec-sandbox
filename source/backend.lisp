@@ -214,6 +214,11 @@ Policy paths are not resolved or authorized, and no native launch is attempted."
                              :cwd                 cwd
                              :environment         environment
                              :clear-environment-p clear-environment-p))
+      #+(or linux darwin openbsd)
+      ((workspace-policy-launcher policy)
+       (workspace--plan policy program-path arguments :directory cwd
+                                                     :environment environment
+                                                     :clear-environment-p clear-environment-p))
       ((member :linux *features*)
        (linux--bubblewrap-plan program-path arguments
                                :policy              policy

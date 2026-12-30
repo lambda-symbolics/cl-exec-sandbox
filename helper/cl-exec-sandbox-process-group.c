@@ -1,4 +1,4 @@
-#ifndef __OpenBSD__
+#if !defined(__OpenBSD__) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -57,8 +57,17 @@ static int confine(int argc, char **argv)
 }
 #endif
 
+#if defined(__OpenBSD__) || defined(__APPLE__)
+#include "workspace.h"
+#endif
 int main(int argc, char **argv)
 {
+#if defined(__OpenBSD__) || defined(__APPLE__)
+  if (argc >= 3 && !strcmp(argv[1], "workspace-server"))
+    return workspace_server(argv + 2);
+  if (argc >= 6 && !strcmp(argv[1], "workspace-client"))
+    return workspace_client(atoi(argv[2]), argv + 3);
+#endif
   int i = 1;
 #ifdef __OpenBSD__
   if (argc > 1 && !strcmp(argv[1], "--openbsd"))

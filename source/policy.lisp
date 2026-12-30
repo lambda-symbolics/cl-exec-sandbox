@@ -98,6 +98,10 @@
     :reader        sandbox-policy-isolate-processes-p
     :type          boolean
     :documentation "Whether user, PID, IPC, and UTS namespaces are required.")
+   (workspace-launcher
+    :initform      nil
+    :reader        workspace-policy-launcher
+    :documentation "The private launcher for a composed workspace policy.")
    (protected-metadata-names
     :initarg       :protected-metadata-names
     :reader        sandbox-policy-protected-metadata-names
@@ -182,6 +186,7 @@
 (defun workspace-write-sandbox-policy
     (&key
        workspace-roots
+       launcher
        (network :isolated)
        (write-tmpdir-p t)
        (write-slash-tmp-p t)
@@ -196,11 +201,16 @@
       (setf rules (append rules (list (policy--special-rule :slash-tmp :write)))))
     (when write-tmpdir-p
       (setf rules (append rules (list (policy--special-rule :tmpdir :write)))))
-    (make-sandbox-policy
-     :network                  network
-     :workspace-roots          workspace-roots
-     :protected-metadata-names protected-metadata-names
-     :filesystem-rules         rules)))
+    (let ((policy (make-sandbox-policy
+                   :network                  network
+                   :workspace-roots          workspace-roots
+                   :protected-metadata-names protected-metadata-names
+                   :filesystem-rules         rules)))
+      (when launcher
+        (unless (eq network :isolated)
+          (error 'sandbox-policy-error :message "A workspace launcher requires isolated networking."))
+        (setf (slot-value policy 'workspace-launcher) launcher))
+      policy)))
 
 (defun unrestricted-sandbox-policy (&key (network :enabled))
   "Return a policy granting full filesystem and selected network access."
