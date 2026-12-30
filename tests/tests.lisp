@@ -1116,8 +1116,9 @@ host. They do not verify that macOS enforces the profile."
   (test-interrupted-execution-cleanup)
   (test-interrupted-launch-ownership)
   (run-capture-tests)
-  #+linux
+  #+(or linux openbsd)
   (progn
+    #+linux
     (test-bwrap-override)
     (test-read-only-enforcement)
     (test-workspace-write-enforcement)
@@ -1128,12 +1129,14 @@ host. They do not verify that macOS enforces the profile."
     (test-timeout)
     (test-merged-output)
     (test-output-capture-limits)
+    #+linux
     (test-isolated-network-seccomp)
+    #+linux
     (test-managed-proxy-network))
   #+darwin
   (progn
     (test-seatbelt-override)
     (test-managed-proxy-network))
-  #-linux (format t "~&Skipped 12 Linux-only enforcement cases on ~A.~%" (software-type))
+  #-linux (format t "~&Skipped Linux-specific enforcement cases on ~A.~%" (software-type))
   (format t "~&~D cl-exec-sandbox tests passed.~%" *test-count*)
   t)

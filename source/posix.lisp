@@ -59,3 +59,49 @@ terminated."
   #+win32
   (uiop:terminate-process process :urgent t)
   nil)
+
+
+;;;; -- OpenBSD --
+
+(defun posix--openbsd-rules (rules)
+  "Encode RULES for unveil. Shell redirection needs create permission on /dev/null."
+  (let ((redirect-p t))
+    (append
+     (loop for rule in rules
+           for name = (uiop:native-namestring (resolved-filesystem-rule-path rule))
+           for path = (if (equal name "/") name (string-right-trim "/" name))
+           for access = (resolved-filesystem-rule-access rule)
+           when (or (equal path "/dev/null")
+                    (and (eq access :deny) (member path '("/" "/dev") :test #'equal)))
+             do (setf redirect-p nil)
+           append (list (ecase access
+                          (:read "rx")
+                          (:write "rwxc")
+                          (:deny ""))
+                        path))
+     (when redirect-p (list "rwc" "/dev/null")))))
+
+(defun posix--openbsd-plan (program arguments &key policy cwd environment clear-environment-p)
+  "Build a supervised unveil and pledge launch with explicit exec promises."
+  (let ((helper  (posix--find-process-group-helper))
+        (network (sandbox-policy-network policy))
+        (rules   (rules--resolve-rules policy cwd)))
+    (unless helper
+      (error 'sandbox-unavailable :capability :missing-native-helper
+                                  :message "OpenBSD requires the process group helper."))
+    (when (eq network :proxy-only)
+      (error 'sandbox-unavailable :capability :unsupported-network
+                                  :message "OpenBSD cannot restrict connections to proxy ports."))
+    (unless rules
+      (error 'sandbox-policy-error :message "OpenBSD requires explicit filesystem rules."))
+    (make-instance 'sandbox-plan
+                   :program helper
+                   :arguments
+                   (append (list "--openbsd" (string-downcase network))
+                           (posix--openbsd-rules rules)
+                           (list "--" (uiop:native-namestring program)) arguments)
+                   :environment environment
+                   :environment-provided-p (or (not (null environment)) clear-environment-p)
+                   :working-directory cwd
+                   :cleanup-paths nil
+                   :termination-scope :process-group)))

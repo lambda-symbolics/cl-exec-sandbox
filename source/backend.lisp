@@ -9,13 +9,16 @@
          (bwrap        (and linux-p (linux--find-bwrap)))
          (seatbelt     (and macos-p (macos--find-sandbox-exec)))
          (appcontainer (and (member :win32 *features*) (windows--find-helper)))
-         (rg           (and (or linux-p macos-p) (rules--find-rg)))
+         (openbsd      (and (member :openbsd *features*) (posix--find-process-group-helper)))
+         (rg           (and (or linux-p macos-p openbsd) (rules--find-rg)))
          (helper       (and linux-p (linux--find-helper)))
          (backend      (cond
                          (bwrap
                           :bubblewrap)
                          (seatbelt
                           :seatbelt)
+                         (openbsd
+                          :unveil)
                          (appcontainer
                           :appcontainer)
                          (t
@@ -25,6 +28,8 @@
                                          :linux)
                                         (macos-p
                                          :macos)
+                                        ((member :openbsd *features*)
+                                         :openbsd)
                                         ((member :win32 *features*)
                                          :windows)
                                         (t
@@ -37,9 +42,8 @@
           :filesystem-deny-globs      (and (not (null backend)) (not (null rg)))
           :nested-overrides           (not (null backend))
           :process-namespaces         (not (null bwrap))
-          :network-enabled            (not (null (or bwrap seatbelt)))
-          :network-isolated           (or (and (not (null bwrap)) (not (null helper)))
-                                          (not (null seatbelt)) (not (null appcontainer)))
+          :network-enabled            (not (null (or bwrap seatbelt openbsd)))
+          :network-isolated           (not (null (or (and bwrap helper) seatbelt openbsd appcontainer)))
           :network-proxy-only         (or (and (not (null bwrap)) (not (null helper)))
                                           (not (null seatbelt)))
           :seccomp                    (not (null helper)))))
@@ -50,7 +54,7 @@
 
 (defstruct (sandbox-capability (:constructor backend--make-capability) (:copier nil))
   "The discovered backend and limits for a filtered run, not a native launch proof."
-  (backend nil :type (member nil :bubblewrap :seatbelt :appcontainer) :read-only t)
+  (backend nil :type (member nil :bubblewrap :seatbelt :unveil :appcontainer) :read-only t)
   (available-p nil :type boolean :read-only t)
   (reason ':unsupported-host :type keyword :read-only t)
   (filesystem-scope nil :type (member nil :policy-rules :explicit-local-paths) :read-only t)
@@ -66,6 +70,8 @@
                      :bubblewrap)
                     (:macos
                      :seatbelt)
+                    (:openbsd
+                     :unveil)
                     (:windows
                      :appcontainer)))
          (reason  (cond
@@ -73,6 +79,8 @@
                      :unsupported-host)
                     ((and policy (not (eq (sandbox-policy-filesystem-kind policy) ':restricted)))
                      :not-filtered)
+                    ((and (eq platform ':openbsd) (eq network ':proxy-only))
+                     :unsupported-network)
                     ((and (eq platform ':windows) (not (eq network ':isolated)))
                      :unsupported-network)
                     ((and policy (eq platform ':windows))
@@ -88,6 +96,8 @@
                     :missing-bubblewrap)
                    (:macos
                     :missing-seatbelt)
+                   (:openbsd
+                    :missing-native-helper)
                    (:windows
                     :missing-windows-helper)))
                 ((and (eq platform ':linux) (not (eq network ':enabled)) (not helper))
@@ -129,6 +139,11 @@ Policy paths are not resolved or authorized, and no native launch is attempted."
         ((member ':darwin *features*)
          (backend--filtered-diagnostics ':macos network
                                         :launcher     (macos--find-sandbox-exec)
+                                        :glob-scanner (rules--find-rg)
+                                        :policy       policy))
+        ((member ':openbsd *features*)
+         (backend--filtered-diagnostics ':openbsd network
+                                        :launcher     (posix--find-process-group-helper)
                                         :glob-scanner (rules--find-rg)
                                         :policy       policy))
         ((member ':win32 *features*)
@@ -211,6 +226,9 @@ Policy paths are not resolved or authorized, and no native launch is attempted."
                              :cwd                 cwd
                              :environment         environment
                              :clear-environment-p clear-environment-p))
+      ((member :openbsd *features*)
+       (posix--openbsd-plan program-path arguments :policy policy :cwd cwd
+                            :environment environment :clear-environment-p clear-environment-p))
       ((member :win32 *features*)
        (windows--appcontainer-plan program-path arguments
                                    :policy              policy

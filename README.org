@@ -31,6 +31,20 @@ the Lisp sources.
 Run =scripts/build-helper= to build the POSIX helpers, or pass =--static= for
 static executables. The script owns the source inventory and compiler flags.
 
+* OpenBSD backend
+
+Build the process group helper with =./scripts/build-helper=. For a filtered
+launch the helper closes inherited descriptors above standard error, applies
+=unveil(2)= to the resolved rules and locks the table. It calls =pledge(2)=
+with explicit exec promises so that child programs inherit the restrictions.
+Read rules include execution. Write rules also allow creation and removal.
+Shell redirection to =/dev/null= is available unless explicitly restricted.
+
+Use =:isolated= to omit Internet and Unix socket promises or =:enabled= to
+allow them. Proxy-only mode is unavailable. Programs that require additional
+promises or call =unveil= themselves can fail under this policy. The backend
+does not isolate process IDs. Directory listings can include denied names.
+
 * macOS backend
 
 The macOS backend runs commands under Seatbelt through =/usr/bin/sandbox-exec=,
@@ -46,7 +60,7 @@ On macOS:
 - =sandbox-capabilities= reports =:process-namespaces= as false
 - process separation is an accidental-damage boundary
 
-Deny globs need =rg= on either host. Seatbelt installations outside =/usr/bin=
+Deny globs need =rg= on POSIX hosts. Seatbelt installations outside =/usr/bin=
 can set =CL_EXEC_SANDBOX_SEATBELT= to an absolute executable path.
 
 * Windows backend
@@ -227,7 +241,7 @@ Build the host's private helper and run the complete supported-host test suite:
 #+END_SRC
 
 Portable execution, retained capture and Seatbelt profile translation cases run
-on POSIX hosts. Linux-only enforcement cases are explicitly skipped elsewhere.
+on POSIX hosts. Linux and OpenBSD share the filesystem enforcement cases.
 Run the separate native Windows test system for AppContainer enforcement.
 
 #+BEGIN_SRC sh
